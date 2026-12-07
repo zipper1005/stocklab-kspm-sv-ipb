@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Virtual Stocklab — KSPM SV IPB</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js" defer></script>
+</head>
+<body class="app-body">
+  <!-- ==================== A. COMPACT TOP HEADER ==================== -->
+  <header class="top-header">
+    <div class="header-left">
+      <div class="brand-lockup">
+        <div class="brand-logo-frame">
+          <img src="assets/brand/stocklab_logo.png" alt="StockLab" class="brand-logo-img" onerror="Stocklab.CARD_ASSETS.handleImgError(this, 'StockLab')" />
+        </div>
+        <div class="brand-meta">
+          <span class="brand-title">Virtual Stocklab</span>
+          <span class="brand-sub">KSPM SV IPB • Simulasi Pasar Modal</span>
+        </div>
+      </div>
+
+      <div class="header-divider"></div>
+
+      <div class="round-chip">
+        <span class="chip-label">RONDE</span>
+        <span id="hdrRound" class="chip-value mono">1 / 5</span>
+      </div>
+
+      <!-- 4-Step Phase Stepper -->
+      <nav class="phase-stepper" aria-label="Fase Permainan">
+        <div class="step-item" data-phase="BIDDING">
+          <span class="step-num mono">01</span>
+          <span class="step-name">Bidding</span>
+        </div>
+        <i data-lucide="chevron-right" class="step-sep"></i>
+        <div class="step-item" data-phase="ACTION">
+          <span class="step-num mono">02</span>
+          <span class="step-name">Aksi</span>
+        </div>
+        <i data-lucide="chevron-right" class="step-sep"></i>
+        <div class="step-item" data-phase="SELL">
+          <span class="step-num mono">03</span>
+          <span class="step-name">Jual</span>
+        </div>
+        <i data-lucide="chevron-right" class="step-sep"></i>
+        <div class="step-item" data-phase="ECONOMY">
+          <span class="step-num mono">04</span>
+          <span class="step-name">Ekonomi</span>
+        </div>
+      </nav>
+    </div>
+
+    <div class="header-right">
+      <!-- Turn & Timer -->
+      <div class="turn-status-pill" id="hdrTurnPill">
+        <span class="status-dot"></span>
+        <span id="hdrTurnLabel">Menunggu</span>
+      </div>
+
+      <div class="timer-pill" id="hdrTimerPill" title="Sisa waktu fase / giliran">
+        <i data-lucide="clock" class="icon-xs"></i>
+        <span id="hdrTimerVal" class="mono">--s</span>
+        <button id="btnPauseToggle" class="icon-btn-tiny" title="Jeda / Lanjutkan Timer">
+          <i data-lucide="pause" class="icon-xs"></i>
+        </button>
+      </div>
+
+      <!-- POV Role Switcher -->
+      <div class="pov-switcher" role="group" aria-label="Sudut Pandang">
+        <button class="pov-btn active" data-pov="PLAYER" title="Sudut Pandang Pemain">Player</button>
+        <button class="pov-btn" data-pov="BANDAR" title="Sudut Pandang Bandar (Host)">Bandar</button>
+        <button class="pov-btn" data-pov="ASSISTANT" title="Sudut Pandang Asisten Bandar">Asisten</button>
+      </div>
+
+      <!-- Connection Sync Badge -->
+      <div class="sync-pill" id="hdrSyncPill" title="Sinkronisasi Multi-Tab Real-Time">
+        <span class="sync-dot"></span>
+        <span class="mono">SYNC</span>
+      </div>
+
+      <!-- Utility Controls -->
+      <div class="header-tools">
+        <button id="btnSpeedToggle" class="tool-btn mono" title="Kecepatan Giliran AI">1x</button>
+        <button id="btnMotionToggle" class="tool-btn" title="Kurangi Animasi">
+          <i data-lucide="sparkles" class="icon-sm"></i>
+        </button>
+        <button id="btnSoundToggle" class="tool-btn" title="Suara Efek">
+          <i data-lucide="volume-2" class="icon-sm"></i>
+        </button>
+        <button id="btnOpenBooklet" class="tool-btn-label" title="Booklet & Referensi Kartu Resmi">
+          <i data-lucide="book-open" class="icon-sm"></i>
+          <span>Panduan</span>
+        </button>
+        <button id="btnResetMatch" class="tool-btn danger" title="Atur Ulang Pertandingan">
+          <i data-lucide="rotate-ccw" class="icon-sm"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Card Flight & 3D Flip Animation Overlay -->
+  <div id="cardAnimLayer" class="card-anim-layer" aria-hidden="true"></div>
+
+  <!-- Toast Notification Container -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- ==================== MAIN 3-COLUMN BOARD GAME SHELL ==================== -->
+  <div class="tabletop-shell">
+    
+    <!-- B. LEFT PLAYER SIDEBAR -->
+    <aside class="player-sidebar" aria-label="Daftar Pemain">
+      <div class="panel-title-bar">
+        <div class="panel-title-left">
+          <i data-lucide="users" class="icon-sm text-indigo"></i>
+          <span>Meja Pemain</span>
+        </div>
+        <span id="sidebarRoomBadge" class="mono badge-muted">KSPM-SV-IPB</span>
+      </div>
+
+      <div id="playerSidebarList" class="player-list">
+        <!-- 5 player entries rendered by ui.js -->
+      </div>
+
+      <!-- Bandar Host Controls (Visible only in Bandar POV) -->
+      <div id="bandarControlBox" class="bandar-host-panel hidden">
+        <div class="bandar-host-header">
+          <i data-lucide="shield" class="icon-xs text-accent"></i>
+          <span>Kontrol Bandar</span>
+        </div>
+        <p class="bandar-host-note">Anda melihat seluruh bid tertutup dan dapat memajukan fase jika diperlukan.</p>
+        <div class="bandar-host-actions">
+          <button id="btnBandarAdvance" class="btn-secondary-sm">
+            <i data-lucide="skip-forward" class="icon-xs"></i>
+            <span>Lanjutkan Fase</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- C. MAIN GAMEPLAY AREA (CENTER TABLETOP) -->
+    <main class="center-tabletop">
+      
+      <!-- Top Market Board Strip: 5 Real Stocklab Board Cards -->
+      <section class="market-boards-strip" aria-label="Papan Sektor Saham & Reksadana">
+        <div id="marketBoardsRow" class="boards-grid">
+          <!-- 5 real board cards rendered by ui.js -->
+        </div>
+      </section>
+
+      <!-- Emerald Felt Tabletop Stage -->
+      <section class="felt-stage" aria-label="Arena Meja Permainan">
+        <!-- Contextual Instruction Banner -->
+        <div class="stage-banner" id="stageBanner">
+          <div class="stage-banner-left">
+            <span class="phase-pill-tag mono" id="stagePhaseTag">BIDDING</span>
+            <p id="stageInstructionText" class="stage-instruction">Siapkan tawaran koin tertutup untuk menentukan urutan jalan.</p>
+          </div>
+          <div class="stage-banner-right">
+            <span id="reshufflePill" class="reshuffle-pill hidden">
+              <i data-lucide="shuffle" class="icon-xs"></i>
+              Auto-Reshuffle
+            </span>
+            <span class="deck-counter mono" id="deckCounterLabel">Sisa Kartu: 10/10</span>
+          </div>
+        </div>
+
+        <!-- PHASE 1: BIDDING STAGE -->
+        <div id="stageBidding" class="phase-stage hidden">
+          <div class="bidding-layout">
+            <!-- Left: Sealed Bidding Console -->
+            <div class="bidding-console-card">
+              <div class="bidding-console-head">
+                <div>
+                  <h3>Lelang Urutan Jalan (Tertutup)</h3>
+                  <p class="muted-text">Lihat 10 kartu aksi di kanan terlebih dahulu, lalu tentukan tawaran koin Anda.</p>
+                </div>
+                <div class="my-coins-readout">
+                  <img src="assets/tokens/token_coin_1.png" alt="Koin" class="coin-icon-sm" />
+                  <span class="mono" id="bidAvailableCoins">15 Koin</span>
+                </div>
+              </div>
+
+              <div class="bid-amount-panel">
+                <span class="bid-label">Tawaran Anda</span>
+                <div class="bid-number-row">
+                  <button id="btnBidMinus" class="stepper-btn" title="Kurangi 1 Koin">
+                    <i data-lucide="minus" class="icon-sm"></i>
+                  </button>
+                  <span id="bidCurrentVal" class="bid-big-num mono">1</span>
+                  <button id="btnBidPlus" class="stepper-btn" title="Tambah 1 Koin">
+                    <i data-lucide="plus" class="icon-sm"></i>
+                  </button>
+                </div>
+                <span id="bidConstraintNote" class="bid-subnote">Minimal 1 Koin • Koin lawan disembunyikan hingga lelang ditutup</span>
+              </div>
+
+              <!-- Clickable Physical Coin Tokens -->
+              <div class="coin-tokens-row">
+                <button class="coin-chip-btn" data-add="1" title="Tambah 1 Koin">
+                  <img src="assets/tokens/token_coin_1.png" alt="+1" />
+                  <span class="mono">+1</span>
+                </button>
+                <button class="coin-chip-btn" data-add="5" title="Tambah 5 Koin">
+                  <img src="assets/tokens/token_coin_5.png" alt="+5" />
+                  <span class="mono">+5</span>
+                </button>
+                <button class="coin-chip-btn" data-add="10" title="Tambah 10 Koin">
+                  <img src="assets/tokens/token_coin_10.png" alt="+10" />
+                  <span class="mono">+10</span>
+                </button>
+                <button class="coin-chip-btn reset-chip" id="btnBidResetMin" title="Reset ke Minimum">
+                  <i data-lucide="rotate-ccw" class="icon-sm"></i>
+                  <span>Min</span>
+                </button>
+              </div>
+
+              <!-- Bidding Status / Reveal Area -->
+              <div id="biddingRevealBox" class="bidding-reveal-box hidden">
+                <h4>Hasil Lelang Urutan Jalan</h4>
+                <div id="biddingRevealGrid" class="bidding-reveal-grid"></div>
+              </div>
+            </div>
+
+            <!-- Right: Preview of the 10 Open Action Cards -->
+            <div class="bidding-preview-pane">
+              <div class="preview-pane-header">
+                <span>10 Kartu Aksi Terbuka Ronde Ini</span>
+                <span class="muted-text">Klik kartu untuk membaca detail di panel kanan</span>
+              </div>
+              <div id="biddingPreviewGrid" class="cards-grid-5x2 compact-preview">
+                <!-- 10 cards rendered by ui.js -->
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PHASE 2: ACTION STAGE (5x2 GRID OF 10 CARDS) -->
+        <div id="stageAction" class="phase-stage hidden">
+          <div id="quickbuyCallout" class="quickbuy-callout hidden">
+            <i data-lucide="zap" class="icon-sm"></i>
+            <span id="quickbuyCalloutText"><strong>Quickbuy Aktif (Pilih 1/2):</strong> Pilih 2 kartu saham dari meja untuk langsung disimpan ke portofolio Anda!</span>
+          </div>
+          <div id="actionCardsGrid" class="cards-grid-5x2">
+            <!-- 10 interactive real Stocklab cards rendered by ui.js -->
+          </div>
+        </div>
+
+        <!-- PHASE 3: SELL STAGE -->
+        <div id="stageSell" class="phase-stage hidden">
+          <div class="sell-desk-container">
+            <div class="sell-desk-header">
+              <div>
+                <h3>Meja Penjualan Portofolio</h3>
+                <p class="muted-text">Pilih 1 jenis Saham atau Reksadana yang ingin dijual ke Bank pada harga pasar saat ini.</p>
+              </div>
+              <span class="sell-order-badge mono" id="sellTurnBadge">Urutan Jual</span>
+            </div>
+
+            <div id="sellHoldingsGrid" class="sell-holdings-grid">
+              <!-- Player's owned sectors as selectable card stacks -->
+            </div>
+
+            <div id="sellProceedsSummary" class="sell-proceeds-bar hidden">
+              <div class="sell-summary-left">
+                <span class="sell-sel-title" id="sellSelectedTitle">Saham Dipilih</span>
+                <div class="sell-qty-controls">
+                  <button id="btnSellMinus" class="stepper-btn"><i data-lucide="minus" class="icon-xs"></i></button>
+                  <span id="sellQtyNum" class="mono sell-qty-val">1</span>
+                  <button id="btnSellPlus" class="stepper-btn"><i data-lucide="plus" class="icon-xs"></i></button>
+                  <button id="btnSellMax" class="btn-ghost-xs mono">MAX</button>
+                </div>
+              </div>
+              <div class="sell-summary-right">
+                <div class="summary-metric">
+                  <span class="muted-text">Estimasi Hasil</span>
+                  <strong id="sellProceedsEst" class="mono text-emerald">+0 Koin</strong>
+                </div>
+                <div class="summary-metric">
+                  <span class="muted-text">Saldo Akhir</span>
+                  <strong id="sellBalanceAfter" class="mono text-gold">0 Koin</strong>
+                </div>
+              </div>
+            </div>
+
+            <div id="sellDeskActions" class="sell-desk-actions-bar">
+              <span id="sellDeskHint" class="muted-text">Pilih sektor di atas untuk dijual, atau tahan semua saham Anda.</span>
+              <div class="sell-desk-btn-group">
+                <button type="button" id="btnDeskSkipSell" class="btn-secondary">
+                  <i data-lucide="shield-check" class="icon-sm"></i>
+                  <span>Tidak Jual / Tahan Semua Saham</span>
+                </button>
+                <button type="button" id="btnDeskConfirmSell" class="btn-action-emerald hidden">
+                  <i data-lucide="check" class="icon-sm"></i>
+                  <span>Konfirmasi Jual</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PHASE 4: ECONOMY STAGE -->
+        <div id="stageEconomy" class="phase-stage hidden">
+          <div class="economy-stage-header">
+            <div>
+              <h3>Pembukaan Kartu Ekonomi</h3>
+              <p class="muted-text">Kartu Ekonomi teratas dibuka serentak untuk setiap sektor saham.</p>
+            </div>
+            <span class="mono badge-accent" id="econRoundBadge">Ronde 1</span>
+          </div>
+
+          <div id="economyCardsGrid" class="economy-4col-grid">
+            <!-- 4 real economy cards paired with sector before/after price deltas -->
+          </div>
+
+          <div id="economyEventsStrip" class="economy-events-strip">
+            <!-- Highlights for Split, Crash, Dividends, Purple cards -->
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- D. RIGHT CONTEXTUAL INFORMATION PANEL -->
+    <aside class="right-inspector" aria-label="Inspektur Kartu & Log Aktivitas">
+      <!-- Top Pane: Card Inspector or Phase/Portfolio Overview -->
+      <section class="inspector-pane">
+        <div class="panel-title-bar">
+          <div class="panel-title-left">
+            <i data-lucide="scan-eye" class="icon-sm text-indigo"></i>
+            <span id="inspectorHeading">Inspektur & Portofolio</span>
+          </div>
+          <button id="btnClearInspect" class="icon-btn-tiny hidden" title="Tutup detail kartu" aria-label="Tutup detail kartu">
+            <i data-lucide="x" class="icon-xs"></i>
+          </button>
+        </div>
+
+        <div id="inspectorBody" class="inspector-body">
+          <!-- Dynamically swaps between Selected Card Detail and Live Portfolio Breakdown -->
+        </div>
+      </section>
+
+      <!-- Bottom Pane: Live Game Activity Log -->
+      <section class="activity-pane">
+        <div class="panel-title-bar">
+          <div class="panel-title-left">
+            <i data-lucide="scroll-text" class="icon-sm text-accent"></i>
+            <span>Log Aktivitas</span>
+          </div>
+          <span id="logCountBadge" class="mono badge-muted">0</span>
+        </div>
+        <div id="activityLogFeed" class="activity-feed">
+          <!-- Log entries rendered by ui.js -->
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <!-- ==================== E. BOTTOM ACTION BAR & HAND STRIP ==================== -->
+  <footer class="bottom-bar">
+    <!-- Left: Player's Hand Cards + Kartu Utang -->
+    <div class="hand-strip">
+      <div class="hand-strip-meta">
+        <div class="hand-title-row">
+          <i data-lucide="layers" class="icon-sm text-indigo"></i>
+          <span>Portofolio Tangan</span>
+          <span id="handTotalBadge" class="mono badge-muted">0 Lbr</span>
+        </div>
+        <div class="hand-wealth-row mono">
+          <span>Kas: <strong id="bottomCashVal" class="text-gold">15</strong></span>
+          <span>•</span>
+          <span>Aset: <strong id="bottomNetVal" class="text-emerald">15</strong></span>
+        </div>
+      </div>
+
+      <div id="playerHandStrip" class="hand-cards-row">
+        <!-- Mini real card stacks for owned sectors -->
+      </div>
+
+      <button id="btnOpenDebtModal" class="debt-quick-btn" title="Ambil Kartu Utang (+10 Koin, -13 di akhir game)">
+        <img src="assets/special/kartu_utang.png" alt="Kartu Utang" />
+        <div class="debt-btn-info">
+          <span class="debt-btn-title">Kartu Utang</span>
+          <span class="mono debt-btn-sub">+10 / -13 Koin</span>
+        </div>
+      </button>
+    </div>
+
+    <!-- Right: Dynamic Phase Action Controls -->
+    <div id="bottomActionControls" class="action-controls-bar">
+      <!-- Dynamically populated with ONLY valid controls for current phase & turn -->
+    </div>
+  </footer>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- 1. Lobby / Match Setup Modal -->
+  <div id="lobbyModal" class="modal-backdrop">
+    <div class="modal-card lobby-modal-card">
+      <div class="lobby-hero">
+        <div class="lobby-hero-top">
+          <img src="assets/brand/stocklab_logo.png" alt="StockLab" class="lobby-logo" />
+          <div class="lobby-badges">
+            <span class="mono badge-indigo">KSPM SV IPB</span>
+            <span class="mono badge-muted" id="lobbyNetBadge">SOLO &amp; ONLINE</span>
+          </div>
+        </div>
+        <h2>Virtual Stocklab — KSPM SV IPB</h2>
+        <p>Simulasi meja pasar modal untuk KSPM SV IPB (5 Ronde • 5 Pemain • 4 Fase). Pilih main Solo vs AI atau buat Room Online bersama teman dengan foto wajah &amp; nama asli.</p>
+      </div>
+
+      <div class="lobby-scroll-body">
+        <!-- Shared Profile & Face Photo Setup -->
+        <div class="profile-setup-bar">
+          <div class="profile-avatar-wrap">
+            <div id="profileAvatarPreview" class="profile-avatar-preview">AN</div>
+          </div>
+          <div class="profile-fields-col">
+            <div class="form-group">
+              <label for="inputPlayerName">Nama Profil Anda</label>
+              <input id="inputPlayerName" type="text" maxlength="20" value="Anda" placeholder="Masukkan nama panggilan..." />
+            </div>
+            <div class="profile-photo-actions">
+              <button type="button" id="btnOpenCamera" class="btn-ghost-sm">
+                <i data-lucide="camera" class="icon-xs"></i>
+                <span>Kamera Wajah</span>
+              </button>
+              <button type="button" id="btnUploadAvatar" class="btn-ghost-sm">
+                <i data-lucide="image-plus" class="icon-xs"></i>
+                <span>Upload Foto</span>
+              </button>
+              <button type="button" id="btnClearAvatar" class="btn-ghost-sm danger hidden">
+                <i data-lucide="trash-2" class="icon-xs"></i>
+                <span>Hapus</span>
+              </button>
+              <input id="inputAvatarFile" type="file" accept="image/*" capture="user" class="hidden" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Inline Live Webcam Viewfinder -->
+        <div id="cameraPreviewBox" class="camera-viewfinder-box hidden">
+          <video id="cameraVideo" class="camera-video-circle" autoplay playsinline muted></video>
+          <div class="camera-controls">
+            <span class="muted-text">Posisikan wajah Anda di dalam lingkaran</span>
+            <div class="camera-btn-row">
+              <button type="button" id="btnSnapPhoto" class="btn-action-emerald">
+                <i data-lucide="aperture" class="icon-sm"></i>
+                <span>Jepret Foto</span>
+              </button>
+              <button type="button" id="btnCancelCamera" class="btn-secondary">
+                <span>Tutup Kamera</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode Selector: Solo vs Online Room -->
+        <div class="lobby-mode-bar">
+          <div class="segmented-control" id="lobbyModeGroup">
+            <button type="button" class="seg-btn active" data-mode="SOLO">Main Solo (vs AI)</button>
+            <button type="button" class="seg-btn" data-mode="ONLINE">Main Online (Room)</button>
+          </div>
+          <span id="onlineServerStatus" class="mono server-status-chip">Mengecek server...</span>
+        </div>
+
+        <!-- PANE A: SOLO SETUP -->
+        <div id="soloSetupPane">
+          <div class="lobby-form-grid">
+            <div class="form-group">
+              <label>Mode Batas Waktu</label>
+              <div class="segmented-control" id="lobbyTimerGroup">
+                <button type="button" class="seg-btn active" data-timer="PRACTICE">Latihan (25–30s)</button>
+                <button type="button" class="seg-btn" data-timer="OFFICIAL">Kompetisi (5/10/5/15s)</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Sudut Pandang Awal (POV)</label>
+              <div class="segmented-control" id="lobbyPovGroup">
+                <button type="button" class="seg-btn active" data-pov="PLAYER">Player</button>
+                <button type="button" class="seg-btn" data-pov="BANDAR">Bandar</button>
+                <button type="button" class="seg-btn" data-pov="ASSISTANT">Asisten</button>
+              </div>
+            </div>
+
+            <div class="form-group" style="grid-column: 1 / -1;">
+              <label>Kecepatan AI Lawan</label>
+              <div class="segmented-control" id="lobbySpeedGroup">
+                <button type="button" class="seg-btn active" data-speed="NORMAL">Normal (1x)</button>
+                <button type="button" class="seg-btn" data-speed="FAST">Cepat (2x)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lobby-board-section">
+            <div class="lobby-board-header">
+              <span id="lobbyReksadanaPairNote" class="mono lobby-board-note">Urutan Papan Diacak</span>
+              <button id="btnShuffleBoards" type="button" class="btn-ghost-xs">
+                <i data-lucide="shuffle" class="icon-xs"></i>
+                <span>Acak Papan</span>
+              </button>
+            </div>
+            <div id="lobbyPreviewStrip" class="lobby-preview-strip">
+              <!-- Dynamically rendered in state.boardOrder by ui.js -->
+            </div>
+          </div>
+        </div>
+
+        <!-- PANE B: ONLINE MULTIPLAYER ROOM SETUP & WAITING ROOM -->
+        <div id="onlineSetupPane" class="hidden">
+          <!-- View B1: Create or Join Room -->
+          <div id="onlineEntryView" class="online-entry-grid">
+            <div class="online-entry-card">
+              <h4>Buat Room Baru (Host)</h4>
+              <p class="muted-text">Buat room pribadi, bagikan kode atau link ke teman, lalu mulai saat pemain siap.</p>
+              <div class="form-group">
+                <label>Mode Batas Waktu</label>
+                <div class="segmented-control" id="onlineTimerGroup">
+                  <button type="button" class="seg-btn active" data-timer="PRACTICE">Latihan (25–30s)</button>
+                  <button type="button" class="seg-btn" data-timer="OFFICIAL">Kompetisi</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Kecepatan AI Pengisi Kursi</label>
+                <div class="segmented-control" id="onlineSpeedGroup">
+                  <button type="button" class="seg-btn active" data-speed="NORMAL">Normal (1x)</button>
+                  <button type="button" class="seg-btn" data-speed="FAST">Cepat (2x)</button>
+                </div>
+              </div>
+              <button type="button" id="btnCreateOnlineRoom" class="btn-action-emerald">
+                <i data-lucide="plus-circle" class="icon-sm"></i>
+                <span>Buat Room Baru</span>
+              </button>
+            </div>
+
+            <div class="online-entry-card">
+              <h4>Gabung ke Room Teman</h4>
+              <p class="muted-text">Masukkan kode room (misalnya <code>IPB-7K2</code>) atau buka link undangan dari Host.</p>
+              <div class="form-group">
+                <label for="inputJoinRoomCode">Kode Room</label>
+                <input id="inputJoinRoomCode" type="text" maxlength="10" placeholder="Contoh: IPB-7K2" class="mono room-code-input" />
+              </div>
+              <button type="button" id="btnJoinOnlineRoom" class="btn-action-primary">
+                <i data-lucide="log-in" class="icon-sm"></i>
+                <span>Gabung Room</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- View B2: Waiting Room Lobby -->
+          <div id="onlineRoomView" class="hidden">
+            <div class="room-code-banner">
+              <div class="room-code-info">
+                <span class="muted-text">KODE ROOM</span>
+                <strong id="roomCodeDisplay" class="mono room-code-big">IPB-000</strong>
+              </div>
+              <div class="room-share-actions">
+                <button type="button" id="btnCopyRoomCode" class="btn-ghost-sm">
+                  <i data-lucide="copy" class="icon-xs"></i>
+                  <span>Salin Kode</span>
+                </button>
+                <button type="button" id="btnCopyRoomLink" class="btn-ghost-sm">
+                  <i data-lucide="link" class="icon-xs"></i>
+                  <span>Salin Link</span>
+                </button>
+                <button type="button" id="btnLeaveOnlineRoom" class="btn-ghost-sm danger">
+                  <i data-lucide="log-out" class="icon-xs"></i>
+                  <span>Keluar</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="onlineRoomSeatsGrid" class="room-seats-grid">
+              <!-- 5 seats (players with face photos + remaining AI slots) rendered by ui.js -->
+            </div>
+
+            <div class="lobby-board-section">
+              <div class="lobby-board-header">
+                <span id="onlineReksadanaPairNote" class="mono lobby-board-note">Urutan Papan Meja</span>
+                <button id="btnOnlineShuffleBoards" type="button" class="btn-ghost-xs">
+                  <i data-lucide="shuffle" class="icon-xs"></i>
+                  <span>Acak Papan</span>
+                </button>
+              </div>
+              <div id="onlineBoardPreviewStrip" class="lobby-preview-strip">
+                <!-- Synced board order rendered by ui.js -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="lobby-footer">
+        <button id="btnLobbyBooklet" type="button" class="btn-secondary">
+          <i data-lucide="book-open" class="icon-sm"></i>
+          <span>Baca Panduan &amp; Kartu Aturan</span>
+        </button>
+        <div class="lobby-footer-right">
+          <span id="onlineWaitStatus" class="muted-text hidden">Menunggu Host memulai pertandingan...</span>
+          <button id="btnStartMatch" type="button" class="btn-primary-lg">
+            <i data-lucide="play" class="icon-sm"></i>
+            <span>Mulai Pertandingan</span>
+          </button>
+          <button id="btnStartOnlineMatch" type="button" class="btn-primary-lg hidden">
+            <i data-lucide="play" class="icon-sm"></i>
+            <span>Mulai Match Online</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Dynamic Interaction Modal (Akuisisi / Rumor / Info Bursa / Debt / Player Inspector) -->
+  <div id="interactionModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="interactionTitle">Interaksi Kartu</h3>
+        <button id="btnCloseInteraction" class="icon-btn-tiny" aria-label="Tutup modal"><i data-lucide="x" class="icon-sm"></i></button>
+      </div>
+      <div id="interactionContent" class="modal-body-pad"></div>
+    </div>
+  </div>
+
+  <!-- 3. Booklet & Physical Reference Cards Modal -->
+  <div id="bookletModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div class="modal-head-title">
+          <span class="mono badge-indigo">REFERENSI RESMI</span>
+          <h3>Panduan KSPM SV IPB &amp; Kartu Aturan StockLab</h3>
+        </div>
+        <button id="btnCloseBooklet" class="icon-btn-tiny" aria-label="Tutup modal"><i data-lucide="x" class="icon-sm"></i></button>
+      </div>
+      <div class="modal-body-pad booklet-scroll">
+        <div class="ref-cards-showcase">
+          <div class="ref-card-frame">
+            <img src="assets/reference/ref_phases.png" alt="Kartu Referensi Fase StockLab" />
+            <span>Kartu Referensi 4 Fase</span>
+          </div>
+          <div class="ref-card-frame">
+            <img src="assets/reference/ref_actions.png" alt="Kartu Referensi Aksi StockLab" />
+            <span>Kartu Referensi 5 Kartu Aksi</span>
+          </div>
+        </div>
+
+        <div class="rules-grid-box">
+          <div class="rule-card-item">
+            <h4>Aturan Khusus Stocklab KSPM SV IPB</h4>
+            <ul>
+              <li><strong>Quickbuy:</strong> Membuang kartu Quickbuy yang diaktifkan, lalu mengambil &amp; menyimpan <strong>2 kartu saham lain</strong> dari meja secara berurutan, dan giliran ronde Anda berakhir. Meja otomatis <em>auto-reshuffle</em> jika &gt;2 Quickbuy atau &gt;3 sektor sama.</li>
+              <li><strong>Akuisisi:</strong> Hanya dapat diaktifkan jika jumlah kartu saham sektor tersebut di tangan Anda sama atau lebih banyak dari target. Korban menerima 4 Koin dari Bank. Tidak berlaku pada Reksadana.</li>
+              <li><strong>Rumor:</strong> Maksimal 1x aktivasi per putaran Fase Aksi dengan hingga 2 poin perubahan (bisa +2/-2 di 1 sektor, atau &plusmn;1 di 2 sektor berbeda) tanpa menyebabkan Stock Crash atau Stock Split.</li>
+              <li><strong>Trading Fee:</strong> Wajib menjual seluruh saham sektor terkait pada harga pasar saat ini dan membayar 1 Koin biaya transaksi.</li>
+              <li><strong>Info Bursa:</strong> Mengintip kartu Ekonomi teratas dari 2 sektor pilihan dan langsung memperoleh <strong>+2 Koin</strong> dari Bank, namun urutan giliran Fase Jual dipindahkan ke posisi terakhir.</li>
+              <li><strong>Visibilitas Meja:</strong> Kartu saham &amp; Reksadana tiap pemain terbuka dan terlihat oleh semua pemain, sedangkan saldo Koin lawan bersifat rahasia (privat) hingga akhir permainan.</li>
+            </ul>
+          </div>
+          <div class="rule-card-item">
+            <h4>Papan Acak, Reksadana, Split &amp; Crash</h4>
+            <ul>
+              <li><strong>Posisi Papan Diacak &amp; Reksadana:</strong> Keempat papan sektor saham (Konsumer, Keuangan, Agrikultur, Tambang) diacak tiap awal pertandingan dengan <strong>Reksadana tetap di tengah</strong> (2 saham kiri, 2 saham kanan). Harga Reksadana dihitung dinamis dari 2 papan saham yang mengapitnya di kiri &amp; kanan: <code>floor((Saham Kiri + Saham Kanan) / 2)</code>.</li>
+              <li><strong>Stock Split:</strong> Jika harga naik melewati batas tertinggi papan, kepemilikan saham sektor tersebut mendapat Token Split <strong>x2</strong> dan harga kembali ke 5.</li>
+              <li><strong>Stock Crash:</strong> Jika harga turun melewati batas terendah papan, seluruh saham sektor tersebut hangus kembali ke Bank dan harga kembali ke 5.</li>
+              <li><strong>Kartu Utang:</strong> Menambah +10 Koin tunai kapan saja, namun memotong 13 Koin di perhitungan akhir permainan.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Final Scoreboard Modal -->
+  <div id="gameoverModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div class="modal-head-title">
+          <span class="mono badge-gold">HASIL AKHIR</span>
+          <h3>Lembar Perhitungan Poin — Stocklab KSPM SV IPB</h3>
+        </div>
+        <button id="btnCloseGameover" class="icon-btn-tiny" aria-label="Tutup modal"><i data-lucide="x" class="icon-sm"></i></button>
+      </div>
+      <div class="modal-body-pad">
+        <div class="table-wrap">
+          <table class="score-table">
+            <thead>
+              <tr>
+                <th>Peringkat</th>
+                <th>Peserta</th>
+                <th>Koin</th>
+                <th>Nilai Saham</th>
+                <th>Reksadana</th>
+                <th>Utang</th>
+                <th>Total Aset</th>
+                <th>Poin</th>
+              </tr>
+            </thead>
+            <tbody id="gameoverTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="prizes-strip" style="grid-template-columns: 1fr;">
+          <div class="prize-pill" style="text-align:center;"><strong>KSPM SV IPB</strong> • Sekolah Vokasi IPB University — Simulasi Pasar Modal StockLab</div>
+        </div>
+
+        <div class="gameover-actions">
+          <button id="btnPlayAgain" class="btn-primary-lg">
+            <i data-lucide="rotate-cw" class="icon-sm"></i>
+            <span>Main Pertandingan Baru</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets.js"></script>
+  <script src="sound.js"></script>
+  <script src="engine.js"></script>
+  <script src="network.js"></script>
+  <script src="ui.js"></script>
+</body>
+</html>
