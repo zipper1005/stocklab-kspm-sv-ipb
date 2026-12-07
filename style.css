@@ -45,6 +45,7 @@ html, body {
   font-family: var(--font-sans);
   min-height: 100vh;
   overflow-x: hidden;
+  overscroll-behavior-y: contain;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -62,6 +63,13 @@ html, body {
 .text-gold { color: var(--accent-gold); }
 .text-danger { color: var(--accent-danger); }
 .muted-text { color: var(--text-secondary); font-size: 12px; }
+
+button,
+.table-card-slot,
+.coin-chip-btn,
+.sell-holding-card {
+  touch-action: manipulation;
+}
 
 button {
   font-family: var(--font-sans);
@@ -2644,5 +2652,683 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
   }
   .room-seats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.mobile-selected-card-bar {
+  display: none;
+}
+
+/* ==================== SMARTPHONE RESPONSIVE (<= 767px) ==================== */
+@media (max-width: 767px) {
+  .app-body {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  /* Compact Single/Two-Row Mobile Header */
+  .top-header {
+    height: auto;
+    padding: 8px 10px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .header-left {
+    flex: 1 1 auto;
+    gap: 6px;
+  }
+
+  .header-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .brand-sub,
+  .header-divider,
+  .sync-pill {
+    display: none;
+  }
+
+  .brand-logo-frame {
+    height: 26px;
+    padding: 2px 5px;
+  }
+
+  .brand-logo-img {
+    height: 18px;
+  }
+
+  .brand-title {
+    font-size: 12px;
+  }
+
+  .round-chip {
+    padding: 3px 7px;
+    font-size: 10px;
+  }
+
+  .turn-status-pill {
+    font-size: 10px;
+    padding: 3px 7px;
+    max-width: 44vw;
+  }
+
+  .turn-status-pill #hdrTurnLabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .timer-pill {
+    padding: 3px 6px;
+    font-size: 11px;
+    gap: 4px;
+  }
+
+  .pov-switcher {
+    display: none;
+  }
+
+  .header-tools {
+    gap: 4px;
+    margin-left: auto;
+  }
+
+  .tool-btn,
+  .tool-btn-label {
+    height: 30px;
+    padding: 0 7px;
+    font-size: 10px;
+  }
+
+  .tool-btn-label span {
+    display: none;
+  }
+
+  /* Toast positioned neatly above sticky bar / below header */
+  .toast-stack {
+    top: auto;
+    bottom: 145px;
+    right: 10px;
+    left: 10px;
+    max-width: none;
+  }
+
+  /* Main Tabletop Vertical Mobile Flow */
+  .tabletop-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    width: 100%;
+    max-width: 100vw;
+    overflow-x: hidden;
+  }
+
+  /* 1. Player Sidebar -> Compact Horizontal Swipeable Strip */
+  .player-sidebar {
+    order: 1;
+    overflow: visible;
+  }
+
+  .player-sidebar .panel-title-bar {
+    padding: 6px 10px;
+    font-size: 11px;
+  }
+
+  .player-list {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 8px;
+    padding: 7px 8px;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .player-card-row {
+    flex: 0 0 156px;
+    width: 156px;
+    padding: 6px 8px;
+    gap: 4px;
+    scroll-snap-align: start;
+  }
+
+  .player-avatar-circle {
+    width: 26px;
+    height: 26px;
+    font-size: 10px;
+  }
+
+  .player-name-line {
+    font-size: 11px;
+  }
+
+  .player-persona-sub {
+    display: none;
+  }
+
+  .order-card-thumb {
+    width: 30px;
+    height: 21px;
+  }
+
+  .player-row-stats {
+    padding-top: 4px;
+    font-size: 10px;
+  }
+
+  .player-public-cards {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-top: 4px;
+  }
+
+  /* 2. Center Tabletop */
+  .center-tabletop {
+    order: 2;
+    gap: 8px;
+    width: 100%;
+  }
+
+  /* Market Boards -> Horizontal Swipeable Strip (~115px height) */
+  .market-boards-strip {
+    padding: 6px 8px;
+  }
+
+  .boards-grid {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 8px;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+
+  .board-sector-card {
+    flex: 0 0 124px;
+    width: 124px;
+    padding: 5px;
+    gap: 4px;
+    scroll-snap-align: start;
+  }
+
+  .board-img-box {
+    height: 46px;
+  }
+
+  .board-name,
+  .board-price-pill {
+    font-size: 10px;
+  }
+
+  .track-step {
+    height: 14px;
+    font-size: 8px;
+  }
+
+  .mf-formula-note {
+    font-size: 9px;
+  }
+
+  /* Felt Stage */
+  .felt-stage {
+    padding: 10px;
+    border-radius: 12px;
+    gap: 8px;
+    overflow: visible;
+  }
+
+  .stage-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .stage-banner-left {
+    width: 100%;
+    align-items: flex-start;
+    gap: 7px;
+  }
+
+  .stage-instruction {
+    white-space: normal;
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .stage-banner-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  /* Action & Bidding Card Grids */
+  .cards-grid-5x2 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: auto;
+    gap: 8px;
+  }
+
+  .table-card-slot {
+    aspect-ratio: 5 / 7;
+    min-height: 118px;
+    padding: 2px;
+  }
+
+  /* Bidding Mobile Console */
+  .bidding-layout {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .bidding-console-card {
+    padding: 10px;
+    gap: 9px;
+  }
+
+  .stepper-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .coin-chip-btn {
+    min-height: 48px;
+    padding: 6px 4px;
+  }
+
+  .coin-chip-btn img {
+    width: 28px;
+    height: 28px;
+  }
+
+  .preview-pane-header {
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  /* Sell Phase Mobile */
+  .sell-desk-container {
+    padding: 10px;
+    gap: 10px;
+  }
+
+  .sell-desk-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .sell-holdings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .sell-holding-card {
+    min-height: 44px;
+    padding: 8px;
+  }
+
+  .sell-holding-img {
+    height: 82px;
+  }
+
+  .sell-proceeds-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .sell-summary-left,
+  .sell-summary-right {
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .summary-metric {
+    align-items: flex-start;
+  }
+
+  .sell-desk-actions-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .sell-desk-btn-group {
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .sell-desk-btn-group button {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  /* Economy Phase Mobile */
+  .economy-stage-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .economy-4col-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .econ-reveal-card {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .econ-card-img-wrap {
+    min-height: 145px;
+  }
+
+  /* 3. Right Inspector & Log */
+  .right-inspector {
+    order: 3;
+    gap: 8px;
+  }
+
+  .inspector-body {
+    max-height: 290px;
+    padding: 10px;
+  }
+
+  .inspector-card-img {
+    width: 120px;
+    max-height: 170px;
+  }
+
+  .activity-feed {
+    max-height: 220px;
+  }
+
+  /* Sticky Bottom Hand & Contextual Action Bar */
+  .bottom-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 45;
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+    gap: 7px;
+    min-height: 0;
+    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.72);
+  }
+
+  .hand-strip {
+    gap: 8px;
+  }
+
+  .hand-strip-meta {
+    gap: 1px;
+  }
+
+  .hand-title-row {
+    font-size: 11px;
+    gap: 4px;
+  }
+
+  .hand-title-row span:first-of-type {
+    display: none;
+  }
+
+  .hand-wealth-row {
+    font-size: 10px;
+    gap: 4px;
+  }
+
+  .hand-stack-pill {
+    padding: 3px 6px;
+    gap: 5px;
+  }
+
+  .hand-stack-pill img.hand-mini-card {
+    width: 22px;
+    height: 30px;
+  }
+
+  .debt-quick-btn {
+    padding: 4px 7px;
+    gap: 5px;
+  }
+
+  .debt-quick-btn img {
+    width: 22px;
+    height: 30px;
+  }
+
+  .debt-btn-sub {
+    display: none;
+  }
+
+  /* Selected Card Quick Banner Above Buttons */
+  .mobile-selected-card-bar:not(.hidden) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: rgba(129, 140, 248, 0.1);
+    border: 1px solid rgba(129, 140, 248, 0.3);
+    border-radius: 8px;
+    padding: 6px 9px;
+  }
+
+  .mobile-sel-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .mobile-sel-title {
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-sel-rule {
+    font-size: 10px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-sel-detail-btn {
+    flex-shrink: 0;
+    min-height: 28px;
+    padding: 3px 9px;
+  }
+
+  .action-controls-bar {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .action-controls-bar button {
+    flex: 1 1 auto;
+    min-height: 44px;
+    justify-content: center;
+    font-size: 12px;
+  }
+
+  .action-controls-bar .waiting-bar-note {
+    width: 100%;
+    text-align: center;
+    font-size: 11px;
+  }
+
+  /* Lobby & Modals Mobile */
+  .modal-backdrop {
+    padding: 8px;
+  }
+
+  .modal-card,
+  .modal-card.lobby-modal-card,
+  .modal-card.modal-wide {
+    max-width: 100%;
+    max-height: 94dvh;
+    border-radius: 14px;
+  }
+
+  .lobby-hero {
+    padding: 12px 14px 8px;
+  }
+
+  .lobby-hero h2 {
+    font-size: 15px;
+  }
+
+  .profile-setup-bar {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .profile-avatar-preview {
+    width: 52px;
+    height: 52px;
+    font-size: 17px;
+  }
+
+  .profile-photo-actions .btn-ghost-sm {
+    min-height: 36px;
+    padding: 0 9px;
+  }
+
+  .camera-viewfinder-box {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .camera-btn-row {
+    justify-content: center;
+  }
+
+  .lobby-mode-bar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .server-status-chip {
+    align-self: flex-start;
+  }
+
+  .lobby-form-grid,
+  .online-entry-grid {
+    padding: 10px 14px;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .form-group input {
+    font-size: 16px;
+    min-height: 42px;
+    padding: 8px 10px;
+  }
+
+  .online-entry-card button {
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .room-code-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .room-share-actions {
+    width: 100%;
+  }
+
+  .room-share-actions .btn-ghost-sm {
+    flex: 1 1 auto;
+    min-height: 36px;
+    justify-content: center;
+  }
+
+  .room-seats-grid {
+    padding: 10px 14px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .lobby-board-header {
+    padding: 8px 14px 0;
+  }
+
+  .lobby-preview-strip {
+    padding: 6px 14px 10px;
+    justify-content: flex-start;
+    overflow-x: auto;
+    gap: 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lobby-preview-strip img {
+    height: 46px;
+    flex-shrink: 0;
+  }
+
+  .lobby-preview-strip img.portrait-board {
+    height: 54px;
+  }
+
+  .lobby-footer {
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .lobby-footer-right {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .lobby-footer button {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 479px) {
+  .cards-grid-5x2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .table-card-slot {
+    min-height: 132px;
+  }
+
+  .economy-4col-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .econ-card-img-wrap {
+    min-height: 175px;
   }
 }

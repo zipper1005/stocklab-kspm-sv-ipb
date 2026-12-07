@@ -217,21 +217,17 @@ function createRoomInstance() {
 
 function scheduleRoomCleanupIfEmpty(room) {
   if (room.clients.size > 0) return;
-  if (!room.started) {
-    room.engine.clearTimers();
-    rooms.delete(room.code);
-    return;
-  }
   if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+  const delayMs = room.started ? 120000 : 15000;
   room.cleanupTimer = setTimeout(() => {
     if (room.clients.size === 0) {
       room.engine.clearTimers();
       rooms.delete(room.code);
     }
-  }, 120000);
+  }, delayMs);
 }
 
-function handleClientLeave(client) {
+function handleClientLeave(client, explicitLeave = false) {
   if (!client.roomCode) return;
   const room = rooms.get(client.roomCode);
   client.roomCode = null;
@@ -242,14 +238,26 @@ function handleClientLeave(client) {
   client.seatId = null;
 
   if (!room.started) {
-    if (seatIdx !== null && room.seats[seatIdx]) {
-      room.seats[seatIdx] = null;
-    }
-    if (room.hostClientId === client.id) {
-      const nextHost = Array.from(room.clients.values()).sort((a, b) => a.seatId - b.seatId)[0];
-      room.hostClientId = nextHost ? nextHost.id : null;
-      if (nextHost && room.seats[nextHost.seatId]) {
-        room.seats[nextHost.seatId].isHost = true;
+    if (explicitLeave) {
+      if (seatIdx !== null && room.seats[seatIdx]) {
+        room.seats[seatIdx] = null;
+      }
+      if (room.hostClientId === client.id) {
+        const nextHost = Array.from(room.clients.values()).sort((a, b) => a.seatId - b.seatId)[0];
+        room.hostClientId = nextHost ? nextHost.id : null;
+        if (nextHost && room.seats[nextHost.seatId]) {
+          room.seats[nextHost.seatId].isHost = true;
+        }
+      }
+    } else {
+      if (seatIdx !== null && room.seats[seatIdx]) {
+        room.seats[seatIdx].connected = false;
+      }
+      if (room.hostClientId === client.id) {
+        const nextHost = Array.from(room.clients.values()).sort((a, b) => a.seatId - b.seatId)[0];
+        if (nextHost) {
+          room.hostClientId = nextHost.id;
+        }
       }
     }
     if (room.clients.size === 0) {
@@ -313,6 +321,7 @@ const wss = new WebSocketServer({ server });
 wss.on('connection', (ws) => {
   const client = {
     id: crypto.randomBytes(6).toString('hex'),
+    persistentId: null,
     ws,
     roomCode: null,
     seatId: null
@@ -341,6 +350,7 @@ wss.on('connection', (ws) => {
       const room = createRoomInstance();
       const name = sanitizeName(msg.name, 'Host');
       const avatar = sanitizeAvatar(msg.avatar);
+      if (msg.persistentId) client.persistentId = String(msg.persistentId);
 
       if (msg.timerMode === 'OFFICIAL' || msg.timerMode === 'PRACTICE') {
         room.settings.timerMode = msg.timerMode;
@@ -351,6 +361,7 @@ wss.on('connection', (ws) => {
 
       room.hostClientId = client.id;
       room.seats[0] = {
+        persistentId: client.persistentId || client.id,
         name,
         initials: name.slice(0, 2).toUpperCase(),
         avatar,
@@ -372,6 +383,63 @@ wss.on('connection', (ws) => {
         sendJson(ws, { type: 'ACTION_ERROR', reason: `Room "${code || msg.roomCode}" tidak ditemukan.` });
         return;
       }
+      if (msg.persistentId) client.persistentId = String(msg.persistentId);
+      const reqPid = client.persistentId;
+      const cleanReqName = sanitizeName(msg.name, '');
+
+      // Check returning player by persistentId or disconnected seat name
+      let reclaimIdx = reqPid
+        ? room.seats.findIndex((s) => s && s.persistentId === reqPid)
+        : -1;
+      if (reclaimIdx === -1 && room.started && cleanReqName) {
+        reclaimIdx = room.seats.findIndex(
+          (s) => s && !s.connected && s.name.toLowerCase() === cleanReqName.toLowerCase()
+        );
+      }
+
+      if (reclaimIdx !== -1 && room.seats[reclaimIdx]) {
+        handleClientLeave(client);
+        if (room.cleanupTimer) {
+          clearTimeout(room.cleanupTimer);
+          room.cleanupTimer = null;
+        }
+        const seat = room.seats[reclaimIdx];
+        seat.persistentId = reqPid || seat.persistentId;
+        seat.connected = true;
+        if (cleanReqName) {
+          seat.name = cleanReqName;
+          seat.initials = cleanReqName.slice(0, 2).toUpperCase();
+        }
+        const reqAvatar = sanitizeAvatar(msg.avatar);
+        if (reqAvatar !== null) seat.avatar = reqAvatar;
+
+        client.roomCode = room.code;
+        client.seatId = reclaimIdx;
+        room.clients.set(client.id, client);
+        if (seat.isHost) room.hostClientId = client.id;
+
+        if (room.started) {
+          const p = room.engine.state.players[reclaimIdx];
+          if (p) {
+            p.name = seat.name;
+            p.initials = seat.initials;
+            p.avatar = seat.avatar;
+            p.isDisconnected = false;
+          }
+          sendJson(ws, {
+            type: 'GAME_STATE',
+            eventType: 'reconnect',
+            payload: {},
+            mySeatId: reclaimIdx,
+            room: serializeRoom(room),
+            state: sanitizeGameStateForSeat(room.engine.state, reclaimIdx)
+          });
+        } else {
+          broadcastRoomState(room);
+        }
+        return;
+      }
+
       if (room.started) {
         sendJson(ws, { type: 'ACTION_ERROR', reason: `Pertandingan di Room ${code} sudah dimulai.` });
         return;
@@ -391,6 +459,7 @@ wss.on('connection', (ws) => {
       const name = sanitizeName(msg.name, `Investor ${openSeat + 1}`);
       const avatar = sanitizeAvatar(msg.avatar);
       room.seats[openSeat] = {
+        persistentId: reqPid || client.id,
         name,
         initials: name.slice(0, 2).toUpperCase(),
         avatar,
@@ -406,7 +475,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'LEAVE_ROOM') {
-      handleClientLeave(client);
+      handleClientLeave(client, true);
       sendJson(ws, { type: 'LEFT_ROOM' });
       return;
     }

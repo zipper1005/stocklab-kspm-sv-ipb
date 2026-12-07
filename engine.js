@@ -409,6 +409,50 @@
       this.modalPaused = Boolean(flag);
     }
 
+    resumeFromSnapshot(savedState) {
+      if (!savedState || typeof savedState !== 'object') return;
+      this.clearTimers();
+      this.state = JSON.parse(JSON.stringify(savedState));
+      this.state.lastUpdated = Date.now();
+
+      const phase = this.state.phase;
+      if (phase === 'BIDDING') {
+        if (this.state.bidsRevealed) {
+          this.aiTimeoutHandle = setTimeout(() => {
+            this.startActionPhase();
+          }, this.aiDelayMs(1200));
+        } else {
+          const allHumansSubmitted = this.state.players
+            .filter((p) => p.isHuman)
+            .every((p) => p.bidSubmitted);
+          if (allHumansSubmitted) {
+            this.finalizeBidding(false);
+          } else {
+            const rem = Math.max(5, this.state.timeRemaining || this.getPhaseDuration('BIDDING'));
+            this.startCountdown(rem, () => {
+              this.finalizeBidding(true);
+            });
+          }
+        }
+      } else if (phase === 'ACTION') {
+        if (this.state.quickbuyState) {
+          const qbPlayer = this.state.players[this.state.quickbuyState.playerId];
+          this.scheduleQuickbuyPick(qbPlayer);
+        } else {
+          this.advanceActionTurn(true);
+        }
+      } else if (phase === 'SELL') {
+        this.advanceSellTurn(true);
+      } else if (phase === 'ECONOMY') {
+        const rem = Math.max(4, this.state.timeRemaining || this.getPhaseDuration('ECONOMY'));
+        this.startCountdown(rem, () => {
+          this.proceedAfterEconomy();
+        });
+      } else {
+        this.emit('update');
+      }
+    }
+
     // ==================== TIMERS ====================
     clearTimers() {
       if (this.timerHandle) {

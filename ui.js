@@ -1351,6 +1351,40 @@
         .join('');
     }
 
+    // Mobile quick card summary bar (visible <=767px via CSS when card is selected/inspected)
+    const mobBar = el('mobileSelectedCardBar');
+    if (mobBar) {
+      const selIdx = getSelectedIdx(state);
+      const inspectIdx = selIdx !== null ? selIdx : uiState.inspectedCardIdx;
+      const previewCard = (state.phase === 'ACTION' || state.phase === 'BIDDING') &&
+        inspectIdx !== null && state.tableCards[inspectIdx] && !state.tableCards[inspectIdx].taken
+        ? state.tableCards[inspectIdx]
+        : null;
+
+      if (previewCard) {
+        const sec = Stocklab.SECTORS[previewCard.sector];
+        const act = Stocklab.ACTION_META[previewCard.action];
+        mobBar.classList.remove('hidden');
+        mobBar.innerHTML = `
+          <div class="mobile-sel-info">
+            <span class="mobile-sel-title"><strong style="color:${sec.color};">${sec.short}</strong> • ${escapeHtml(act.name)}</span>
+            <span class="mobile-sel-rule">${escapeHtml(act.cardText)}</span>
+          </div>
+          <button type="button" class="btn-ghost-xs mobile-sel-detail-btn">Detail</button>
+        `;
+        const detBtn = mobBar.querySelector('.mobile-sel-detail-btn');
+        if (detBtn) {
+          detBtn.addEventListener('click', () => {
+            const pane = document.querySelector('.right-inspector');
+            if (pane) pane.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+        }
+      } else {
+        mobBar.classList.add('hidden');
+        mobBar.innerHTML = '';
+      }
+    }
+
     // Dynamic Phase-Specific Action Controls
     const bar = el('bottomActionControls');
     bar.innerHTML = '';
@@ -2079,6 +2113,13 @@
 
     el('btnLeaveOnlineRoom').addEventListener('click', () => {
       Stocklab.net.leaveRoom();
+      if (global.history && global.history.replaceState) {
+        try {
+          const u = new URL(global.location.href);
+          u.searchParams.delete('room');
+          global.history.replaceState(null, '', u.toString());
+        } catch (e) {}
+      }
       engine.resetToLobby();
       renderLobbyUI();
     });
@@ -2320,6 +2361,13 @@
 
       Stocklab.net.handlers.onRoomState = (msg) => {
         uiState.lobbyMode = 'ONLINE';
+        if (msg.room && msg.room.code && global.history && global.history.replaceState) {
+          try {
+            const u = new URL(global.location.href);
+            u.searchParams.set('room', msg.room.code);
+            global.history.replaceState(null, '', u.toString());
+          } catch (e) {}
+        }
         renderLobbyUI();
         if (msg.boardShuffled && !getActiveState().reducedMotion && global.gsap) {
           const imgs = document.querySelectorAll('#onlineBoardPreviewStrip img');
@@ -2336,6 +2384,16 @@
       Stocklab.net.handlers.onGameState = (remoteState, eventType, payload) => {
         const localReduced = engine.state.reducedMotion;
         remoteState.reducedMotion = localReduced;
+
+        if (remoteState.roomCode && remoteState.roomCode.startsWith('IPB-') && global.history && global.history.replaceState) {
+          try {
+            const u = new URL(global.location.href);
+            if (u.searchParams.get('room') !== remoteState.roomCode) {
+              u.searchParams.set('room', remoteState.roomCode);
+              global.history.replaceState(null, '', u.toString());
+            }
+          } catch (e) {}
+        }
 
         // Clear local card selection when turn moves away or card is taken
         const activeId = remoteState.phase === 'ACTION'
@@ -2368,6 +2426,13 @@
       };
 
       Stocklab.net.handlers.onLeftRoom = () => {
+        if (global.history && global.history.replaceState) {
+          try {
+            const u = new URL(global.location.href);
+            u.searchParams.delete('room');
+            global.history.replaceState(null, '', u.toString());
+          } catch (e) {}
+        }
         engine.resetToLobby();
         renderLobbyUI();
       };

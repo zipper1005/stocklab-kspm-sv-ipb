@@ -3,6 +3,7 @@
  * Automatically uses native server WebSocket (`server.js`) when available,
  * or falls back seamlessly to Host-Authoritative WSS Cloud Relay (MQTT 3.1.1 over WebSocket)
  * on static HTTPS hosts such as GitHub Pages.
+ * Includes tab-scoped session persistence so refreshing the page restores the Room/Match.
  */
 
 (function (global) {
@@ -15,6 +16,9 @@
   const TOPIC_ROOT = 'kspm-sv-ipb/stocklab/v2/r';
   const SEAT_COLORS = ['#818CF8', '#F59E0B', '#10B981', '#3B82F6', '#F472B6'];
   const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const CLIENT_ID_KEY = 'stocklab_kspm_client_id';
+  const SESSION_KEY = 'stocklab_kspm_online_session';
+  const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 
   const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
   const textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
@@ -211,9 +215,7 @@
         this.handleBinaryData(ev.data);
       };
 
-      ws.onerror = () => {
-        // Closed handler handles failover/reconnect
-      };
+      ws.onerror = () => {};
 
       ws.onclose = () => {
         if (this.ws !== ws) return;
@@ -227,7 +229,7 @@
           if (!opened || !wasConnected) {
             this.brokerIdx = (this.brokerIdx + 1) % this.brokers.length;
           }
-          this.scheduleReconnect(wasConnected ? 2000 : 800);
+          this.scheduleReconnect(wasConnected ? 1800 : 800);
         }
       };
     }
@@ -293,7 +295,6 @@
           multiplier *= 128;
           if ((digit & 0x80) === 0) break;
           if (pos > 4) {
-            // Malformed varint
             this.rxBuf = new Uint8Array(0);
             return;
           }
@@ -313,7 +314,6 @@
       const flags = firstByte & 0x0f;
 
       if (pType === 2) {
-        // CONNACK
         clearTimeout(this.connackTimer);
         const returnCode = body.length >= 2 ? body[1] : 1;
         if (returnCode === 0) {
@@ -323,7 +323,6 @@
             if (this.connected) this.sendRaw(new Uint8Array([0xc0, 0x00]));
           }, 20000);
 
-          // Re-subscribe any active topics
           this.subscriptions.forEach((_cbs, topic) => {
             this.sendSubscribe(topic);
           });
@@ -332,7 +331,6 @@
           try { this.ws.close(); } catch (e) {}
         }
       } else if (pType === 3) {
-        // PUBLISH
         if (body.length < 2) return;
         const qos = (flags >> 1) & 0x03;
         const topicLen = (body[0] << 8) | body[1];
@@ -423,25 +421,32 @@
       this.EngineCtor = resolveEngineCtor(opts.Engine);
       this.forcedTransport = opts.transport || null; // 'WS' | 'RELAY' | null (auto)
       this.transport = null; // 'WS' | 'RELAY'
+      this.storage = opts.storage !== undefined
+        ? opts.storage
+        : (typeof global.sessionStorage !== 'undefined' ? global.sessionStorage : null);
 
       this.ws = null;
       this.mqtt = null;
       this.connected = false;
       this.connecting = false;
-      this.clientId = randomId('sl_');
+      this.clientId = this.loadOrCreateClientId();
 
       this.mode = 'SOLO'; // 'SOLO' | 'ONLINE'
       this.room = null;
       this.mySeatId = 0;
       this.lastState = null;
+      this.lastProfile = { name: 'Pemain', avatar: null };
       this.reconnectTimer = null;
       this.pendingQueue = [];
+      this.sessionRestoredOnce = false;
+      this.isRejoining = false;
 
       // Relay state
       this.relayRoom = null;
       this.guestListenTopic = null;
       this.guestJoinTimer = null;
-      this.guestRetryTimer = null;
+      this.guestRetryTimer1 = null;
+      this.guestRetryTimer2 = null;
 
       this.handlers = {
         onConnectionChange: null,
@@ -452,12 +457,52 @@
         onLeftRoom: null,
         onError: null
       };
+    }
 
-      if (typeof global.addEventListener === 'function') {
-        global.addEventListener('beforeunload', () => {
-          this.notifyUnload();
-        });
+    loadOrCreateClientId() {
+      try {
+        if (this.storage) {
+          const existing = this.storage.getItem(CLIENT_ID_KEY);
+          if (existing && /^sl_[a-z0-9]+$/i.test(existing)) {
+            return existing;
+          }
+          const created = randomId('sl_');
+          this.storage.setItem(CLIENT_ID_KEY, created);
+          return created;
+        }
+      } catch (e) {}
+      return randomId('sl_');
+    }
+
+    saveSession(data) {
+      if (!this.storage) return;
+      try {
+        this.storage.setItem(SESSION_KEY, JSON.stringify({ ...data, updatedAt: Date.now() }));
+      } catch (e) {}
+    }
+
+    loadSavedSession() {
+      if (!this.storage) return null;
+      try {
+        const raw = this.storage.getItem(SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.roomCode || !parsed.updatedAt) return null;
+        if (Date.now() - parsed.updatedAt > SESSION_TTL_MS) {
+          this.clearSavedSession();
+          return null;
+        }
+        return parsed;
+      } catch (e) {
+        return null;
       }
+    }
+
+    clearSavedSession() {
+      if (!this.storage) return;
+      try {
+        this.storage.removeItem(SESSION_KEY);
+      } catch (e) {}
     }
 
     canUseNetwork() {
@@ -545,6 +590,7 @@
         this.connected = true;
         if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(true, 'ws');
         this.flushPendingQueue();
+        this.tryRestoreSavedSession();
       };
 
       this.ws.onclose = () => {
@@ -586,6 +632,7 @@
         this.connected = true;
         if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(true, 'relay');
         this.flushPendingQueue();
+        this.tryRestoreSavedSession();
       };
 
       this.mqtt.onDisconnect = () => {
@@ -596,6 +643,25 @@
       this.mqtt.connect();
     }
 
+    tryRestoreSavedSession() {
+      if (this.sessionRestoredOnce || this.isOnline()) return;
+      this.sessionRestoredOnce = true;
+
+      const saved = this.loadSavedSession();
+      if (!saved) return;
+
+      if (saved.role === 'HOST' && this.transport === 'RELAY') {
+        this.restoreRelayHostSession(saved);
+      } else if (saved.roomCode) {
+        this.isRejoining = true;
+        this.joinRoom(saved.roomCode, {
+          name: saved.name || this.lastProfile.name || 'Pemain',
+          avatar: saved.avatar !== undefined ? saved.avatar : this.lastProfile.avatar,
+          rejoin: true
+        });
+      }
+    }
+
     flushPendingQueue() {
       while (this.pendingQueue.length > 0 && this.connected) {
         const next = this.pendingQueue.shift();
@@ -603,24 +669,46 @@
       }
     }
 
+    persistGuestSession(room, mySeatId) {
+      if (!room || this.relayRoom) return;
+      const mySeat = room.seats && room.seats[mySeatId];
+      const name = (mySeat && mySeat.name) || this.lastProfile.name || 'Pemain';
+      const avatar = mySeat && mySeat.avatar !== undefined ? mySeat.avatar : this.lastProfile.avatar;
+      this.saveSession({
+        role: 'GUEST',
+        roomCode: room.code,
+        mySeatId,
+        name,
+        avatar: avatar || null
+      });
+    }
+
     handleServerMessage(msg) {
       if (!msg || !msg.type) return;
 
       if (msg.type === 'HELLO') {
-        this.clientId = msg.clientId;
+        // Keep tab-scoped persistent clientId for reliable refresh reconnection
       } else if (msg.type === 'ROOM_STATE') {
         clearTimeout(this.guestJoinTimer);
-        clearTimeout(this.guestRetryTimer);
+        clearTimeout(this.guestRetryTimer1);
+        clearTimeout(this.guestRetryTimer2);
+        this.isRejoining = false;
         this.mode = 'ONLINE';
         this.room = msg.room;
         this.mySeatId = msg.mySeatId;
         if (msg.rematch) this.lastState = null;
+        this.persistGuestSession(msg.room, msg.mySeatId);
         if (this.handlers.onRoomState) this.handlers.onRoomState(msg);
       } else if (msg.type === 'GAME_STATE') {
+        clearTimeout(this.guestJoinTimer);
+        clearTimeout(this.guestRetryTimer1);
+        clearTimeout(this.guestRetryTimer2);
+        this.isRejoining = false;
         this.mode = 'ONLINE';
         this.room = msg.room || this.room;
         this.mySeatId = typeof msg.mySeatId === 'number' ? msg.mySeatId : this.mySeatId;
         this.lastState = msg.state;
+        if (this.room) this.persistGuestSession(this.room, this.mySeatId);
         if (this.handlers.onGameState) this.handlers.onGameState(msg.state, msg.eventType, msg.payload || {});
       } else if (msg.type === 'GAME_TIMER') {
         if (this.lastState) {
@@ -631,11 +719,18 @@
       } else if (msg.type === 'INFO_BURSA_PEEK') {
         if (this.handlers.onInfoBursaPeek) this.handlers.onInfoBursaPeek(msg);
       } else if (msg.type === 'LEFT_ROOM') {
+        this.isRejoining = false;
+        this.clearSavedSession();
         this.resetOnlineState();
         if (this.handlers.onLeftRoom) this.handlers.onLeftRoom();
       } else if (msg.type === 'ACTION_ERROR') {
         clearTimeout(this.guestJoinTimer);
-        clearTimeout(this.guestRetryTimer);
+        clearTimeout(this.guestRetryTimer1);
+        clearTimeout(this.guestRetryTimer2);
+        if (this.isRejoining) {
+          this.isRejoining = false;
+          this.clearSavedSession();
+        }
         if (this.handlers.onError) this.handlers.onError(msg.reason || 'Aksi gagal.');
       }
     }
@@ -658,7 +753,7 @@
     dispatchOutgoing(data) {
       if (this.transport === 'WS') {
         if (this.ws && this.ws.readyState === 1) {
-          this.ws.send(JSON.stringify(data));
+          this.ws.send(JSON.stringify({ ...data, persistentId: this.clientId }));
           return true;
         }
         return false;
@@ -690,6 +785,21 @@
       };
     }
 
+    saveRelayHostSnapshot(room, force = true) {
+      if (!room) return;
+      const now = Date.now();
+      if (!force && room._lastSaveAt && now - room._lastSaveAt < 2500) return;
+      room._lastSaveAt = now;
+      this.saveSession({
+        role: 'HOST',
+        roomCode: room.code,
+        started: room.started,
+        settings: { ...room.settings },
+        seats: room.seats.map((s) => (s ? { ...s } : null)),
+        engineState: room.engine.state
+      });
+    }
+
     deliverRelayToSeat(room, seatId, msg) {
       const seat = room.seats[seatId];
       if (!seat) return;
@@ -701,6 +811,7 @@
     }
 
     broadcastRelayRoomState(room, extra = {}) {
+      this.saveRelayHostSnapshot(room, true);
       const roomData = this.serializeRelayRoom(room);
       room.seats.forEach((seat, idx) => {
         if (!seat) return;
@@ -713,68 +824,12 @@
       });
     }
 
-    cleanupRelayRoom() {
-      if (this.relayRoom) {
-        const room = this.relayRoom;
-        room.engine.clearTimers();
-        if (this.mqtt && room.hostTopic) {
-          this.mqtt.unsubscribe(room.hostTopic, room.hostHandler);
-        }
-        this.relayRoom = null;
-      }
-      if (this.guestListenTopic && this.mqtt) {
-        this.mqtt.unsubscribe(this.guestListenTopic);
-        this.guestListenTopic = null;
-      }
-      clearTimeout(this.guestJoinTimer);
-      clearTimeout(this.guestRetryTimer);
-    }
-
-    createRelayRoom(msg) {
-      const EngineCtor = this.EngineCtor || resolveEngineCtor();
-      if (!EngineCtor) {
-        this.handleServerMessage({ type: 'ACTION_ERROR', reason: 'Engine StockLab tidak tersedia.' });
-        return;
-      }
-
-      this.cleanupRelayRoom();
-
-      const code = generateRoomCode();
-      const engine = new EngineCtor({ headless: true });
-      const name = sanitizeName(msg.name, 'Host');
-      const avatar = sanitizeAvatar(msg.avatar);
-
-      const room = {
-        code,
-        engine,
-        started: false,
-        settings: {
-          timerMode: msg.timerMode === 'OFFICIAL' ? 'OFFICIAL' : 'PRACTICE',
-          aiSpeed: msg.aiSpeed === 'FAST' ? 'FAST' : 'NORMAL'
-        },
-        seats: [
-          {
-            clientId: this.clientId,
-            name,
-            initials: name.slice(0, 2).toUpperCase(),
-            avatar,
-            isHost: true,
-            connected: true
-          },
-          null,
-          null,
-          null,
-          null
-        ],
-        clientsById: new Map([[this.clientId, 0]]),
-        hostTopic: `${TOPIC_ROOT}/${code}/to-host`,
-        hostHandler: null
-      };
-
-      engine.subscribe((state, eventType, payload = {}) => {
+    attachRelayEngineListeners(room) {
+      room.engine.subscribe((state, eventType, payload = {}) => {
         if (this.relayRoom !== room) return;
 
         if (eventType === 'timer') {
+          this.saveRelayHostSnapshot(room, false);
           room.seats.forEach((seat, idx) => {
             if (seat) {
               this.deliverRelayToSeat(room, idx, {
@@ -786,6 +841,8 @@
           });
           return;
         }
+
+        this.saveRelayHostSnapshot(room, true);
 
         if (eventType === 'info_bursa_revealed') {
           this.deliverRelayToSeat(room, payload.playerId, {
@@ -826,7 +883,71 @@
         if (!incoming || typeof incoming.type !== 'string') return;
         this.processHostRelayIncoming(room, incoming);
       };
+    }
 
+    cleanupRelayRoom() {
+      if (this.relayRoom) {
+        const room = this.relayRoom;
+        room.engine.clearTimers();
+        if (this.mqtt && room.hostTopic) {
+          this.mqtt.unsubscribe(room.hostTopic, room.hostHandler);
+        }
+        this.relayRoom = null;
+      }
+      if (this.guestListenTopic && this.mqtt) {
+        this.mqtt.unsubscribe(this.guestListenTopic);
+        this.guestListenTopic = null;
+      }
+      clearTimeout(this.guestJoinTimer);
+      clearTimeout(this.guestRetryTimer1);
+      clearTimeout(this.guestRetryTimer2);
+    }
+
+    createRelayRoom(msg) {
+      const EngineCtor = this.EngineCtor || resolveEngineCtor();
+      if (!EngineCtor) {
+        this.handleServerMessage({ type: 'ACTION_ERROR', reason: 'Engine StockLab tidak tersedia.' });
+        return;
+      }
+
+      this.cleanupRelayRoom();
+      this.sessionRestoredOnce = true;
+
+      const code = generateRoomCode();
+      const engine = new EngineCtor({ headless: true });
+      const name = sanitizeName(msg.name, 'Host');
+      const avatar = sanitizeAvatar(msg.avatar);
+      this.lastProfile = { name, avatar };
+
+      const room = {
+        code,
+        engine,
+        started: false,
+        _lastSaveAt: 0,
+        settings: {
+          timerMode: msg.timerMode === 'OFFICIAL' ? 'OFFICIAL' : 'PRACTICE',
+          aiSpeed: msg.aiSpeed === 'FAST' ? 'FAST' : 'NORMAL'
+        },
+        seats: [
+          {
+            clientId: this.clientId,
+            name,
+            initials: name.slice(0, 2).toUpperCase(),
+            avatar,
+            isHost: true,
+            connected: true
+          },
+          null,
+          null,
+          null,
+          null
+        ],
+        clientsById: new Map([[this.clientId, 0]]),
+        hostTopic: `${TOPIC_ROOT}/${code}/to-host`,
+        hostHandler: null
+      };
+
+      this.attachRelayEngineListeners(room);
       this.relayRoom = room;
       if (this.mqtt) {
         this.mqtt.subscribe(room.hostTopic, room.hostHandler);
@@ -834,17 +955,121 @@
       this.broadcastRelayRoomState(room);
     }
 
+    restoreRelayHostSession(saved) {
+      const EngineCtor = this.EngineCtor || resolveEngineCtor();
+      if (!EngineCtor || !saved || !saved.roomCode) return false;
+
+      this.cleanupRelayRoom();
+
+      const engine = new EngineCtor({ headless: true });
+      const seats = Array.isArray(saved.seats) ? saved.seats.map((s) => (s ? { ...s } : null)) : [null, null, null, null, null];
+      if (seats[0]) {
+        seats[0].clientId = this.clientId;
+        seats[0].connected = true;
+      }
+
+      const clientsById = new Map();
+      seats.forEach((s, idx) => {
+        if (s && s.clientId) clientsById.set(s.clientId, idx);
+      });
+
+      const room = {
+        code: saved.roomCode,
+        engine,
+        started: Boolean(saved.started),
+        _lastSaveAt: 0,
+        settings: saved.settings || { timerMode: 'PRACTICE', aiSpeed: 'NORMAL' },
+        seats,
+        clientsById,
+        hostTopic: `${TOPIC_ROOT}/${saved.roomCode}/to-host`,
+        hostHandler: null
+      };
+
+      this.attachRelayEngineListeners(room);
+      this.relayRoom = room;
+      if (this.mqtt) {
+        this.mqtt.subscribe(room.hostTopic, room.hostHandler);
+      }
+
+      if (room.started && saved.engineState) {
+        room.engine.resumeFromSnapshot(saved.engineState);
+        const roomData = this.serializeRelayRoom(room);
+        room.seats.forEach((seat, idx) => {
+          if (!seat) return;
+          this.deliverRelayToSeat(room, idx, {
+            type: 'GAME_STATE',
+            eventType: 'reconnect',
+            payload: {},
+            mySeatId: idx,
+            room: roomData,
+            state: sanitizeGameStateForSeat(room.engine.state, idx)
+          });
+        });
+        this.saveRelayHostSnapshot(room, true);
+      } else {
+        if (saved.engineState) {
+          room.engine.state = JSON.parse(JSON.stringify(saved.engineState));
+        }
+        this.broadcastRelayRoomState(room);
+      }
+      return true;
+    }
+
     processHostRelayIncoming(room, msg) {
       const senderId = msg.from || this.clientId;
 
       if (msg.type === 'JOIN_ROOM') {
         const replyTopic = `${TOPIC_ROOT}/${room.code}/to/${senderId}`;
-        const existingSeat = room.clientsById.get(senderId);
-        if (typeof existingSeat === 'number' && room.seats[existingSeat]) {
-          room.seats[existingSeat].connected = true;
-          this.broadcastRelayRoomState(room);
+        const cleanReqName = sanitizeName(msg.name, '');
+
+        // 1. Check if returning client (exact clientId after refresh or reconnect)
+        let reclaimSeatId = room.clientsById.get(senderId);
+        if (typeof reclaimSeatId !== 'number') {
+          reclaimSeatId = room.seats.findIndex((s) => s && s.clientId === senderId);
+        }
+        // 2. Fallback mid-game reclaim by disconnected seat name
+        if (reclaimSeatId < 0 && room.started && cleanReqName) {
+          reclaimSeatId = room.seats.findIndex(
+            (s, idx) => idx > 0 && s && !s.connected && s.name.toLowerCase() === cleanReqName.toLowerCase()
+          );
+        }
+
+        if (typeof reclaimSeatId === 'number' && reclaimSeatId >= 0 && room.seats[reclaimSeatId]) {
+          const seat = room.seats[reclaimSeatId];
+          seat.clientId = senderId;
+          seat.connected = true;
+          if (cleanReqName) {
+            seat.name = cleanReqName;
+            seat.initials = cleanReqName.slice(0, 2).toUpperCase();
+          }
+          const reqAvatar = sanitizeAvatar(msg.avatar);
+          if (reqAvatar !== null) seat.avatar = reqAvatar;
+          room.clientsById.set(senderId, reclaimSeatId);
+
+          if (room.started) {
+            const p = room.engine.state.players[reclaimSeatId];
+            if (p) {
+              p.name = seat.name;
+              p.initials = seat.initials;
+              p.avatar = seat.avatar;
+              p.isDisconnected = false;
+            }
+            const roomData = this.serializeRelayRoom(room);
+            this.deliverRelayToSeat(room, reclaimSeatId, {
+              type: 'GAME_STATE',
+              eventType: 'reconnect',
+              payload: {},
+              mySeatId: reclaimSeatId,
+              room: roomData,
+              state: sanitizeGameStateForSeat(room.engine.state, reclaimSeatId)
+            });
+            this.saveRelayHostSnapshot(room, true);
+          } else {
+            this.broadcastRelayRoomState(room);
+          }
           return;
         }
+
         if (room.started) {
           if (this.mqtt) {
             this.mqtt.publish(replyTopic, {
@@ -892,6 +1117,7 @@
               this.mqtt.publish(`${TOPIC_ROOT}/${room.code}/to/${seat.clientId}`, { type: 'LEFT_ROOM' });
             }
           });
+          this.clearSavedSession();
           this.cleanupRelayRoom();
           this.handleServerMessage({ type: 'LEFT_ROOM' });
           return;
@@ -1027,6 +1253,9 @@
       }
 
       this.cleanupRelayRoom();
+      this.sessionRestoredOnce = true;
+      this.lastProfile = { name: msg.name || 'Pemain', avatar: msg.avatar || null };
+
       const listenTopic = `${TOPIC_ROOT}/${code}/to/${this.clientId}`;
       const hostTopic = `${TOPIC_ROOT}/${code}/to-host`;
       this.guestListenTopic = listenTopic;
@@ -1045,19 +1274,25 @@
         avatar: msg.avatar || null
       };
 
-      // Small delay ensures SUBACK registers before Host publishes ROOM_STATE
       setTimeout(() => {
         if (this.mqtt && this.mqtt.connected) {
           this.mqtt.publish(hostTopic, joinPayload);
         }
       }, 250);
 
-      clearTimeout(this.guestRetryTimer);
-      this.guestRetryTimer = setTimeout(() => {
+      clearTimeout(this.guestRetryTimer1);
+      this.guestRetryTimer1 = setTimeout(() => {
         if (!this.room && this.mqtt && this.mqtt.connected) {
           this.mqtt.publish(hostTopic, joinPayload);
         }
-      }, 1800);
+      }, 1700);
+
+      clearTimeout(this.guestRetryTimer2);
+      this.guestRetryTimer2 = setTimeout(() => {
+        if (!this.room && this.mqtt && this.mqtt.connected) {
+          this.mqtt.publish(hostTopic, joinPayload);
+        }
+      }, 3600);
 
       clearTimeout(this.guestJoinTimer);
       this.guestJoinTimer = setTimeout(() => {
@@ -1065,10 +1300,10 @@
           this.cleanupRelayRoom();
           this.handleServerMessage({
             type: 'ACTION_ERROR',
-            reason: `Room ${code} tidak ditemukan atau Host belum membuka Room.`
+            reason: `Room ${code} tidak ditemukan atau Host sudah menutup Room.`
           });
         }
-      }, 7000);
+      }, 7500);
 
       return true;
     }
@@ -1089,25 +1324,13 @@
         const hostTopic = `${TOPIC_ROOT}/${this.room.code}/to-host`;
         this.mqtt.publish(hostTopic, { ...data, from: this.clientId });
         if (data.type === 'LEAVE_ROOM') {
+          this.clearSavedSession();
           this.cleanupRelayRoom();
           this.resetOnlineState();
         }
         return true;
       }
       return false;
-    }
-
-    notifyUnload() {
-      if (this.transport === 'RELAY' && this.mqtt && this.mqtt.connected) {
-        if (this.relayRoom) {
-          this.processHostRelayIncoming(this.relayRoom, { type: 'LEAVE_ROOM', from: this.clientId });
-        } else if (this.room) {
-          this.mqtt.publish(`${TOPIC_ROOT}/${this.room.code}/to-host`, {
-            type: 'LEAVE_ROOM',
-            from: this.clientId
-          });
-        }
-      }
     }
 
     resetOnlineState() {
@@ -1118,6 +1341,8 @@
     }
 
     createRoom(opts = {}) {
+      this.isRejoining = false;
+      this.lastProfile = { name: opts.name || 'Host', avatar: opts.avatar || null };
       return this.send({
         type: 'CREATE_ROOM',
         name: opts.name || 'Host',
@@ -1128,6 +1353,8 @@
     }
 
     joinRoom(roomCode, profile = {}) {
+      this.isRejoining = Boolean(profile.rejoin);
+      this.lastProfile = { name: profile.name || 'Pemain', avatar: profile.avatar || null };
       return this.send({
         type: 'JOIN_ROOM',
         roomCode,
@@ -1137,6 +1364,7 @@
     }
 
     updateProfile(profile = {}) {
+      this.lastProfile = { name: profile.name || this.lastProfile.name, avatar: profile.avatar };
       if (!this.isOnline()) return;
       this.send({ type: 'UPDATE_PROFILE', name: profile.name, avatar: profile.avatar });
     }
@@ -1157,6 +1385,7 @@
     }
 
     leaveRoom() {
+      this.clearSavedSession();
       if (this.isOnline()) {
         this.send({ type: 'LEAVE_ROOM' });
       }
