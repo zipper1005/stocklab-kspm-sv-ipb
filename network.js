@@ -1,22 +1,448 @@
 /**
- * ONLINE MULTIPLAYER WEBSOCKET CLIENT — VIRTUAL STOCKLAB KSPM SV IPB
- * Manages WebSocket connection, room lobby state, and authoritative game actions.
+ * HYBRID ONLINE MULTIPLAYER CLIENT — VIRTUAL STOCKLAB KSPM SV IPB
+ * Automatically uses native server WebSocket (`server.js`) when available,
+ * or falls back seamlessly to Host-Authoritative WSS Cloud Relay (MQTT 3.1.1 over WebSocket)
+ * on static HTTPS hosts such as GitHub Pages.
  */
 
 (function (global) {
   const Stocklab = (global.Stocklab = global.Stocklab || {});
 
-  class NetworkClient {
-    constructor() {
+  const DEFAULT_BROKERS = [
+    'wss://broker.emqx.io:8084/mqtt',
+    'wss://broker.hivemq.com:8884/mqtt'
+  ];
+  const TOPIC_ROOT = 'kspm-sv-ipb/stocklab/v2/r';
+  const SEAT_COLORS = ['#818CF8', '#F59E0B', '#10B981', '#3B82F6', '#F472B6'];
+  const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+  const textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
+
+  function utf8Encode(str) {
+    if (textEncoder) return textEncoder.encode(String(str));
+    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(String(str), 'utf8'));
+    throw new Error('UTF-8 encoder unavailable');
+  }
+
+  function utf8Decode(bytes) {
+    if (textDecoder) return textDecoder.decode(bytes);
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('utf8');
+    throw new Error('UTF-8 decoder unavailable');
+  }
+
+  function randomId(prefix = 'sl_') {
+    return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-3);
+  }
+
+  function sanitizeName(raw, fallback = 'Pemain') {
+    const cleaned = String(raw || '')
+      .replace(/[<>&"'`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 20);
+    return cleaned || fallback;
+  }
+
+  function sanitizeAvatar(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    if (raw.length > 180000) return null;
+    if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(raw)) {
+      return raw;
+    }
+    return null;
+  }
+
+  function normalizeRoomCode(raw) {
+    const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').trim();
+    if (!clean) return '';
+    if (clean.startsWith('IPB-')) return clean;
+    if (/^[A-Z0-9]{3}$/.test(clean)) return `IPB-${clean}`;
+    return clean;
+  }
+
+  function generateRoomCode() {
+    let suffix = '';
+    for (let i = 0; i < 3; i++) {
+      suffix += ROOM_CHARS[Math.floor(Math.random() * ROOM_CHARS.length)];
+    }
+    return `IPB-${suffix}`;
+  }
+
+  function sanitizeGameStateForSeat(rawState, viewerSeatId) {
+    const state = JSON.parse(JSON.stringify(rawState));
+    const revealAll = state.phase === 'GAMEOVER';
+    state.players.forEach((p) => {
+      if (p.id === viewerSeatId) return;
+      if (!revealAll) {
+        p.coins = null;
+        p.infoBursaPeeked = [];
+        if (!state.bidsRevealed) {
+          p.lastBid = 0;
+        }
+      }
+    });
+    return state;
+  }
+
+  function resolveWebSocketCtor(explicit) {
+    if (explicit) return explicit;
+    if (typeof global.WebSocket === 'function') return global.WebSocket;
+    if (typeof require === 'function') {
+      try {
+        return require('ws');
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function resolveEngineCtor(explicit) {
+    if (explicit) return explicit;
+    if (Stocklab.StocklabEngine) return Stocklab.StocklabEngine;
+    if (typeof require === 'function') {
+      try {
+        return require('./engine.js');
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  // ==================== MINIMAL MQTT 3.1.1 OVER WSS ====================
+  function encodeVarLen(len) {
+    const out = [];
+    let x = len;
+    do {
+      let b = x % 128;
+      x = Math.floor(x / 128);
+      if (x > 0) b |= 0x80;
+      out.push(b);
+    } while (x > 0);
+    return out;
+  }
+
+  function encodeMqttString(str) {
+    const bytes = utf8Encode(str);
+    const len = bytes.length;
+    const out = new Uint8Array(2 + len);
+    out[0] = (len >> 8) & 0xff;
+    out[1] = len & 0xff;
+    out.set(bytes, 2);
+    return out;
+  }
+
+  function buildPacket(headerByte, parts) {
+    let remLen = 0;
+    for (let i = 0; i < parts.length; i++) remLen += parts[i].length;
+    const varLen = encodeVarLen(remLen);
+    const out = new Uint8Array(1 + varLen.length + remLen);
+    out[0] = headerByte;
+    let offset = 1;
+    for (let i = 0; i < varLen.length; i++) out[offset++] = varLen[i];
+    for (let i = 0; i < parts.length; i++) {
+      out.set(parts[i], offset);
+      offset += parts[i].length;
+    }
+    return out;
+  }
+
+  class MiniMqttClient {
+    constructor(opts = {}) {
+      this.brokers = opts.brokers || DEFAULT_BROKERS;
+      this.WebSocketCtor = resolveWebSocketCtor(opts.WebSocket);
+      this.clientId = opts.clientId || randomId('sl_');
       this.ws = null;
       this.connected = false;
-      this.clientId = null;
+      this.destroyed = false;
+      this.brokerIdx = 0;
+      this.packetId = 1;
+      this.rxBuf = new Uint8Array(0);
+      this.subscriptions = new Map(); // topic -> Set<fn>
+      this.pingTimer = null;
+      this.connackTimer = null;
+      this.reconnectTimer = null;
+      this.onConnect = null;
+      this.onDisconnect = null;
+    }
+
+    nextPacketId() {
+      this.packetId = (this.packetId % 65534) + 1;
+      return this.packetId;
+    }
+
+    connect() {
+      if (this.destroyed || !this.WebSocketCtor) return;
+      if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+
+      const url = this.brokers[this.brokerIdx % this.brokers.length];
+      this.rxBuf = new Uint8Array(0);
+      let ws;
+      try {
+        ws = new this.WebSocketCtor(url, ['mqtt']);
+        ws.binaryType = 'arraybuffer';
+      } catch (err) {
+        this.scheduleFailover();
+        return;
+      }
+
+      this.ws = ws;
+      let opened = false;
+
+      clearTimeout(this.connackTimer);
+      this.connackTimer = setTimeout(() => {
+        if (!this.connected && this.ws === ws) {
+          try { ws.close(); } catch (e) {}
+        }
+      }, 4500);
+
+      ws.onopen = () => {
+        if (this.ws !== ws) return;
+        opened = true;
+        const varHeader = new Uint8Array([0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 30]);
+        const payload = encodeMqttString(this.clientId);
+        this.sendRaw(buildPacket(0x10, [varHeader, payload]));
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
+        this.handleBinaryData(ev.data);
+      };
+
+      ws.onerror = () => {
+        // Closed handler handles failover/reconnect
+      };
+
+      ws.onclose = () => {
+        if (this.ws !== ws) return;
+        const wasConnected = this.connected;
+        this.connected = false;
+        this.ws = null;
+        clearTimeout(this.connackTimer);
+        clearInterval(this.pingTimer);
+        if (wasConnected && this.onDisconnect) this.onDisconnect();
+        if (!this.destroyed) {
+          if (!opened || !wasConnected) {
+            this.brokerIdx = (this.brokerIdx + 1) % this.brokers.length;
+          }
+          this.scheduleReconnect(wasConnected ? 2000 : 800);
+        }
+      };
+    }
+
+    scheduleFailover() {
+      this.brokerIdx = (this.brokerIdx + 1) % this.brokers.length;
+      this.scheduleReconnect(1000);
+    }
+
+    scheduleReconnect(delayMs) {
+      clearTimeout(this.reconnectTimer);
+      if (this.destroyed) return;
+      this.reconnectTimer = setTimeout(() => this.connect(), delayMs);
+    }
+
+    sendRaw(bytes) {
+      if (this.ws && this.ws.readyState === 1) {
+        this.ws.send(bytes);
+        return true;
+      }
+      return false;
+    }
+
+    appendRx(chunk) {
+      let arr;
+      if (chunk instanceof ArrayBuffer) {
+        arr = new Uint8Array(chunk);
+      } else if (ArrayBuffer.isView(chunk)) {
+        arr = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      } else {
+        return;
+      }
+      if (this.rxBuf.length === 0) {
+        this.rxBuf = arr;
+      } else {
+        const merged = new Uint8Array(this.rxBuf.length + arr.length);
+        merged.set(this.rxBuf, 0);
+        merged.set(arr, this.rxBuf.length);
+        this.rxBuf = merged;
+      }
+    }
+
+    handleBinaryData(data) {
+      if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        data.arrayBuffer().then((buf) => this.handleBinaryData(buf));
+        return;
+      }
+      this.appendRx(data);
+
+      while (this.rxBuf.length >= 2) {
+        let multiplier = 1;
+        let remLen = 0;
+        let pos = 1;
+        let incomplete = false;
+
+        while (true) {
+          if (pos >= this.rxBuf.length) {
+            incomplete = true;
+            break;
+          }
+          const digit = this.rxBuf[pos++];
+          remLen += (digit & 0x7f) * multiplier;
+          multiplier *= 128;
+          if ((digit & 0x80) === 0) break;
+          if (pos > 4) {
+            // Malformed varint
+            this.rxBuf = new Uint8Array(0);
+            return;
+          }
+        }
+        if (incomplete || this.rxBuf.length < pos + remLen) break;
+
+        const firstByte = this.rxBuf[0];
+        const body = this.rxBuf.subarray(pos, pos + remLen);
+        this.rxBuf = this.rxBuf.subarray(pos + remLen);
+
+        this.dispatchPacket(firstByte, body);
+      }
+    }
+
+    dispatchPacket(firstByte, body) {
+      const pType = (firstByte >> 4) & 0x0f;
+      const flags = firstByte & 0x0f;
+
+      if (pType === 2) {
+        // CONNACK
+        clearTimeout(this.connackTimer);
+        const returnCode = body.length >= 2 ? body[1] : 1;
+        if (returnCode === 0) {
+          this.connected = true;
+          clearInterval(this.pingTimer);
+          this.pingTimer = setInterval(() => {
+            if (this.connected) this.sendRaw(new Uint8Array([0xc0, 0x00]));
+          }, 20000);
+
+          // Re-subscribe any active topics
+          this.subscriptions.forEach((_cbs, topic) => {
+            this.sendSubscribe(topic);
+          });
+          if (this.onConnect) this.onConnect();
+        } else {
+          try { this.ws.close(); } catch (e) {}
+        }
+      } else if (pType === 3) {
+        // PUBLISH
+        if (body.length < 2) return;
+        const qos = (flags >> 1) & 0x03;
+        const topicLen = (body[0] << 8) | body[1];
+        if (body.length < 2 + topicLen) return;
+        const topic = utf8Decode(body.subarray(2, 2 + topicLen));
+        let pOffset = 2 + topicLen;
+        if (qos > 0) pOffset += 2;
+        const payloadText = utf8Decode(body.subarray(pOffset));
+
+        const listeners = this.subscriptions.get(topic);
+        if (listeners) {
+          listeners.forEach((cb) => {
+            try { cb(payloadText, topic); } catch (e) {}
+          });
+        }
+      }
+    }
+
+    sendSubscribe(topic) {
+      if (!this.connected) return;
+      const pid = this.nextPacketId();
+      const pidBytes = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
+      const topicStr = encodeMqttString(topic);
+      const qosByte = new Uint8Array([0x00]);
+      this.sendRaw(buildPacket(0x82, [pidBytes, topicStr, qosByte]));
+    }
+
+    sendUnsubscribe(topic) {
+      if (!this.connected) return;
+      const pid = this.nextPacketId();
+      const pidBytes = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
+      const topicStr = encodeMqttString(topic);
+      this.sendRaw(buildPacket(0xa2, [pidBytes, topicStr]));
+    }
+
+    subscribe(topic, cb) {
+      let set = this.subscriptions.get(topic);
+      const isNew = !set;
+      if (!set) {
+        set = new Set();
+        this.subscriptions.set(topic, set);
+      }
+      set.add(cb);
+      if (isNew && this.connected) {
+        this.sendSubscribe(topic);
+      }
+    }
+
+    unsubscribe(topic, cb) {
+      const set = this.subscriptions.get(topic);
+      if (!set) return;
+      if (cb) set.delete(cb);
+      else set.clear();
+      if (set.size === 0) {
+        this.subscriptions.delete(topic);
+        this.sendUnsubscribe(topic);
+      }
+    }
+
+    publish(topic, jsonObj) {
+      if (!this.connected) return false;
+      const topicBytes = encodeMqttString(topic);
+      const payloadBytes = utf8Encode(typeof jsonObj === 'string' ? jsonObj : JSON.stringify(jsonObj));
+      return this.sendRaw(buildPacket(0x30, [topicBytes, payloadBytes]));
+    }
+
+    close() {
+      this.destroyed = true;
+      clearTimeout(this.connackTimer);
+      clearTimeout(this.reconnectTimer);
+      clearInterval(this.pingTimer);
+      if (this.ws) {
+        try {
+          if (this.connected) this.sendRaw(new Uint8Array([0xe0, 0x00]));
+          this.ws.close();
+        } catch (e) {}
+        this.ws = null;
+      }
+      this.connected = false;
+    }
+  }
+
+  // ==================== HYBRID NETWORK CLIENT ====================
+  class NetworkClient {
+    constructor(opts = {}) {
+      this.opts = opts;
+      this.WebSocketCtor = resolveWebSocketCtor(opts.WebSocket);
+      this.EngineCtor = resolveEngineCtor(opts.Engine);
+      this.forcedTransport = opts.transport || null; // 'WS' | 'RELAY' | null (auto)
+      this.transport = null; // 'WS' | 'RELAY'
+
+      this.ws = null;
+      this.mqtt = null;
+      this.connected = false;
+      this.connecting = false;
+      this.clientId = randomId('sl_');
+
       this.mode = 'SOLO'; // 'SOLO' | 'ONLINE'
       this.room = null;
       this.mySeatId = 0;
       this.lastState = null;
       this.reconnectTimer = null;
       this.pendingQueue = [];
+
+      // Relay state
+      this.relayRoom = null;
+      this.guestListenTopic = null;
+      this.guestJoinTimer = null;
+      this.guestRetryTimer = null;
+
       this.handlers = {
         onConnectionChange: null,
         onRoomState: null,
@@ -26,11 +452,20 @@
         onLeftRoom: null,
         onError: null
       };
+
+      if (typeof global.addEventListener === 'function') {
+        global.addEventListener('beforeunload', () => {
+          this.notifyUnload();
+        });
+      }
     }
 
     canUseNetwork() {
+      return Boolean(this.WebSocketCtor);
+    }
+
+    canUseNativeHttp() {
       return Boolean(
-        typeof global.WebSocket !== 'undefined' &&
         global.location &&
         (global.location.protocol === 'http:' || global.location.protocol === 'https:')
       );
@@ -53,30 +488,63 @@
       }
     }
 
-    connect() {
+    async detectNativeServer() {
+      if (this.forcedTransport === 'WS') return true;
+      if (this.forcedTransport === 'RELAY') return false;
+      if (!this.canUseNativeHttp() || typeof global.fetch !== 'function') return false;
+
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 1400) : null;
+      try {
+        const res = await global.fetch(`${global.location.origin}/api/health`, {
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined
+        });
+        if (!res.ok) return false;
+        const data = await res.json();
+        return Boolean(data && data.ok);
+      } catch (e) {
+        return false;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async connect() {
       if (!this.canUseNetwork()) {
         if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(false, 'file');
         return;
       }
-      if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) {
-        return;
+      if (this.connected || this.connecting) return;
+      this.connecting = true;
+
+      const useNativeWs = await this.detectNativeServer();
+      this.connecting = false;
+
+      if (useNativeWs) {
+        this.connectNativeWs();
+      } else {
+        this.connectCloudRelay();
       }
+    }
+
+    connectNativeWs() {
+      if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+      this.transport = 'WS';
 
       const wsProto = global.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${wsProto}//${global.location.host}`;
       try {
-        this.ws = new global.WebSocket(url);
+        this.ws = new this.WebSocketCtor(url);
       } catch (err) {
-        if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(false, 'error');
+        this.connectCloudRelay();
         return;
       }
 
       this.ws.onopen = () => {
         this.connected = true;
-        if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(true);
-        while (this.pendingQueue.length > 0 && this.ws.readyState === 1) {
-          this.ws.send(JSON.stringify(this.pendingQueue.shift()));
-        }
+        if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(true, 'ws');
+        this.flushPendingQueue();
       };
 
       this.ws.onclose = () => {
@@ -84,68 +552,562 @@
         if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(false, 'closed');
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => {
-          if (this.canUseNetwork()) this.connect();
+          if (this.canUseNetwork()) this.connectNativeWs();
         }, 3000);
       };
 
-      this.ws.onerror = () => {
-        // Closed handler triggers reconnect/status
-      };
+      this.ws.onerror = () => {};
 
       this.ws.onmessage = (ev) => {
         let msg;
         try {
-          msg = JSON.parse(ev.data);
+          msg = JSON.parse(typeof ev.data === 'string' ? ev.data : utf8Decode(new Uint8Array(ev.data)));
         } catch (e) {
           return;
         }
-        if (!msg || !msg.type) return;
-
-        if (msg.type === 'HELLO') {
-          this.clientId = msg.clientId;
-        } else if (msg.type === 'ROOM_STATE') {
-          this.mode = 'ONLINE';
-          this.room = msg.room;
-          this.mySeatId = msg.mySeatId;
-          if (msg.rematch) this.lastState = null;
-          if (this.handlers.onRoomState) this.handlers.onRoomState(msg);
-        } else if (msg.type === 'GAME_STATE') {
-          this.mode = 'ONLINE';
-          this.room = msg.room || this.room;
-          this.mySeatId = typeof msg.mySeatId === 'number' ? msg.mySeatId : this.mySeatId;
-          this.lastState = msg.state;
-          if (this.handlers.onGameState) this.handlers.onGameState(msg.state, msg.eventType, msg.payload || {});
-        } else if (msg.type === 'GAME_TIMER') {
-          if (this.lastState) {
-            this.lastState.timeRemaining = msg.timeRemaining;
-            this.lastState.isPaused = msg.isPaused;
-          }
-          if (this.handlers.onGameTimer) this.handlers.onGameTimer(msg);
-        } else if (msg.type === 'INFO_BURSA_PEEK') {
-          if (this.handlers.onInfoBursaPeek) this.handlers.onInfoBursaPeek(msg);
-        } else if (msg.type === 'LEFT_ROOM') {
-          this.resetOnlineState();
-          if (this.handlers.onLeftRoom) this.handlers.onLeftRoom();
-        } else if (msg.type === 'ACTION_ERROR') {
-          if (this.handlers.onError) this.handlers.onError(msg.reason || 'Aksi gagal.');
-        }
+        this.handleServerMessage(msg);
       };
+    }
+
+    connectCloudRelay() {
+      this.transport = 'RELAY';
+      if (this.mqtt) {
+        if (!this.mqtt.connected) this.mqtt.connect();
+        return;
+      }
+
+      this.mqtt = new MiniMqttClient({
+        brokers: this.opts.brokers || DEFAULT_BROKERS,
+        WebSocket: this.WebSocketCtor,
+        clientId: this.clientId
+      });
+
+      this.mqtt.onConnect = () => {
+        this.connected = true;
+        if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(true, 'relay');
+        this.flushPendingQueue();
+      };
+
+      this.mqtt.onDisconnect = () => {
+        this.connected = false;
+        if (this.handlers.onConnectionChange) this.handlers.onConnectionChange(false, 'closed');
+      };
+
+      this.mqtt.connect();
+    }
+
+    flushPendingQueue() {
+      while (this.pendingQueue.length > 0 && this.connected) {
+        const next = this.pendingQueue.shift();
+        this.dispatchOutgoing(next);
+      }
+    }
+
+    handleServerMessage(msg) {
+      if (!msg || !msg.type) return;
+
+      if (msg.type === 'HELLO') {
+        this.clientId = msg.clientId;
+      } else if (msg.type === 'ROOM_STATE') {
+        clearTimeout(this.guestJoinTimer);
+        clearTimeout(this.guestRetryTimer);
+        this.mode = 'ONLINE';
+        this.room = msg.room;
+        this.mySeatId = msg.mySeatId;
+        if (msg.rematch) this.lastState = null;
+        if (this.handlers.onRoomState) this.handlers.onRoomState(msg);
+      } else if (msg.type === 'GAME_STATE') {
+        this.mode = 'ONLINE';
+        this.room = msg.room || this.room;
+        this.mySeatId = typeof msg.mySeatId === 'number' ? msg.mySeatId : this.mySeatId;
+        this.lastState = msg.state;
+        if (this.handlers.onGameState) this.handlers.onGameState(msg.state, msg.eventType, msg.payload || {});
+      } else if (msg.type === 'GAME_TIMER') {
+        if (this.lastState) {
+          this.lastState.timeRemaining = msg.timeRemaining;
+          this.lastState.isPaused = msg.isPaused;
+        }
+        if (this.handlers.onGameTimer) this.handlers.onGameTimer(msg);
+      } else if (msg.type === 'INFO_BURSA_PEEK') {
+        if (this.handlers.onInfoBursaPeek) this.handlers.onInfoBursaPeek(msg);
+      } else if (msg.type === 'LEFT_ROOM') {
+        this.resetOnlineState();
+        if (this.handlers.onLeftRoom) this.handlers.onLeftRoom();
+      } else if (msg.type === 'ACTION_ERROR') {
+        clearTimeout(this.guestJoinTimer);
+        clearTimeout(this.guestRetryTimer);
+        if (this.handlers.onError) this.handlers.onError(msg.reason || 'Aksi gagal.');
+      }
     }
 
     send(data) {
       if (!this.canUseNetwork()) {
         if (this.handlers.onError) {
-          this.handlers.onError('Mode Online memerlukan server Node (`node server.js` pada http://localhost:8765).');
+          this.handlers.onError('Browser tidak mendukung koneksi WebSocket.');
         }
         return false;
       }
-      if (!this.ws || this.ws.readyState !== 1) {
+      if (!this.connected) {
         this.pendingQueue.push(data);
         this.connect();
         return true;
       }
-      this.ws.send(JSON.stringify(data));
+      return this.dispatchOutgoing(data);
+    }
+
+    dispatchOutgoing(data) {
+      if (this.transport === 'WS') {
+        if (this.ws && this.ws.readyState === 1) {
+          this.ws.send(JSON.stringify(data));
+          return true;
+        }
+        return false;
+      }
+      return this.dispatchRelayMessage(data);
+    }
+
+    // ==================== CLOUD RELAY ROOM ENGINE (HOST + GUEST) ====================
+    serializeRelayRoom(room) {
+      return {
+        code: room.code,
+        hostSeatId: 0,
+        started: room.started,
+        settings: { ...room.settings },
+        boardOrder: [...room.engine.state.boardOrder],
+        reksadanaLinked: [...room.engine.state.reksadanaLinked],
+        seats: room.seats.map((seat, idx) => {
+          if (!seat) return null;
+          return {
+            seatId: idx,
+            name: seat.name,
+            initials: seat.initials,
+            color: SEAT_COLORS[idx],
+            avatar: seat.avatar || null,
+            isHost: idx === 0,
+            connected: Boolean(seat.connected)
+          };
+        })
+      };
+    }
+
+    deliverRelayToSeat(room, seatId, msg) {
+      const seat = room.seats[seatId];
+      if (!seat) return;
+      if (seatId === 0 || seat.clientId === this.clientId) {
+        this.handleServerMessage(msg);
+      } else if (this.mqtt && seat.connected) {
+        this.mqtt.publish(`${TOPIC_ROOT}/${room.code}/to/${seat.clientId}`, msg);
+      }
+    }
+
+    broadcastRelayRoomState(room, extra = {}) {
+      const roomData = this.serializeRelayRoom(room);
+      room.seats.forEach((seat, idx) => {
+        if (!seat) return;
+        this.deliverRelayToSeat(room, idx, {
+          type: 'ROOM_STATE',
+          mySeatId: idx,
+          room: roomData,
+          ...extra
+        });
+      });
+    }
+
+    cleanupRelayRoom() {
+      if (this.relayRoom) {
+        const room = this.relayRoom;
+        room.engine.clearTimers();
+        if (this.mqtt && room.hostTopic) {
+          this.mqtt.unsubscribe(room.hostTopic, room.hostHandler);
+        }
+        this.relayRoom = null;
+      }
+      if (this.guestListenTopic && this.mqtt) {
+        this.mqtt.unsubscribe(this.guestListenTopic);
+        this.guestListenTopic = null;
+      }
+      clearTimeout(this.guestJoinTimer);
+      clearTimeout(this.guestRetryTimer);
+    }
+
+    createRelayRoom(msg) {
+      const EngineCtor = this.EngineCtor || resolveEngineCtor();
+      if (!EngineCtor) {
+        this.handleServerMessage({ type: 'ACTION_ERROR', reason: 'Engine StockLab tidak tersedia.' });
+        return;
+      }
+
+      this.cleanupRelayRoom();
+
+      const code = generateRoomCode();
+      const engine = new EngineCtor({ headless: true });
+      const name = sanitizeName(msg.name, 'Host');
+      const avatar = sanitizeAvatar(msg.avatar);
+
+      const room = {
+        code,
+        engine,
+        started: false,
+        settings: {
+          timerMode: msg.timerMode === 'OFFICIAL' ? 'OFFICIAL' : 'PRACTICE',
+          aiSpeed: msg.aiSpeed === 'FAST' ? 'FAST' : 'NORMAL'
+        },
+        seats: [
+          {
+            clientId: this.clientId,
+            name,
+            initials: name.slice(0, 2).toUpperCase(),
+            avatar,
+            isHost: true,
+            connected: true
+          },
+          null,
+          null,
+          null,
+          null
+        ],
+        clientsById: new Map([[this.clientId, 0]]),
+        hostTopic: `${TOPIC_ROOT}/${code}/to-host`,
+        hostHandler: null
+      };
+
+      engine.subscribe((state, eventType, payload = {}) => {
+        if (this.relayRoom !== room) return;
+
+        if (eventType === 'timer') {
+          room.seats.forEach((seat, idx) => {
+            if (seat) {
+              this.deliverRelayToSeat(room, idx, {
+                type: 'GAME_TIMER',
+                timeRemaining: state.timeRemaining,
+                isPaused: state.isPaused
+              });
+            }
+          });
+          return;
+        }
+
+        if (eventType === 'info_bursa_revealed') {
+          this.deliverRelayToSeat(room, payload.playerId, {
+            type: 'INFO_BURSA_PEEK',
+            peeked: payload.peeked,
+            bonusCoins: payload.bonusCoins || 2
+          });
+          return;
+        }
+
+        if (eventType === 'board_shuffled') {
+          this.broadcastRelayRoomState(room, { boardShuffled: true });
+          return;
+        }
+
+        if (!room.started && state.phase === 'LOBBY') {
+          this.broadcastRelayRoomState(room);
+          return;
+        }
+
+        const roomData = this.serializeRelayRoom(room);
+        room.seats.forEach((seat, idx) => {
+          if (!seat) return;
+          this.deliverRelayToSeat(room, idx, {
+            type: 'GAME_STATE',
+            eventType,
+            payload,
+            mySeatId: idx,
+            room: roomData,
+            state: sanitizeGameStateForSeat(state, idx)
+          });
+        });
+      });
+
+      room.hostHandler = (rawText) => {
+        let incoming;
+        try { incoming = JSON.parse(rawText); } catch (e) { return; }
+        if (!incoming || typeof incoming.type !== 'string') return;
+        this.processHostRelayIncoming(room, incoming);
+      };
+
+      this.relayRoom = room;
+      if (this.mqtt) {
+        this.mqtt.subscribe(room.hostTopic, room.hostHandler);
+      }
+      this.broadcastRelayRoomState(room);
+    }
+
+    processHostRelayIncoming(room, msg) {
+      const senderId = msg.from || this.clientId;
+
+      if (msg.type === 'JOIN_ROOM') {
+        const replyTopic = `${TOPIC_ROOT}/${room.code}/to/${senderId}`;
+        const existingSeat = room.clientsById.get(senderId);
+        if (typeof existingSeat === 'number' && room.seats[existingSeat]) {
+          room.seats[existingSeat].connected = true;
+          this.broadcastRelayRoomState(room);
+          return;
+        }
+        if (room.started) {
+          if (this.mqtt) {
+            this.mqtt.publish(replyTopic, {
+              type: 'ACTION_ERROR',
+              reason: `Pertandingan di Room ${room.code} sudah dimulai.`
+            });
+          }
+          return;
+        }
+        const openSeat = room.seats.findIndex((s) => s === null);
+        if (openSeat === -1) {
+          if (this.mqtt) {
+            this.mqtt.publish(replyTopic, {
+              type: 'ACTION_ERROR',
+              reason: `Room ${room.code} sudah penuh (maksimal 5 pemain).`
+            });
+          }
+          return;
+        }
+
+        const name = sanitizeName(msg.name, `Investor ${openSeat + 1}`);
+        const avatar = sanitizeAvatar(msg.avatar);
+        room.seats[openSeat] = {
+          clientId: senderId,
+          name,
+          initials: name.slice(0, 2).toUpperCase(),
+          avatar,
+          isHost: false,
+          connected: true
+        };
+        room.clientsById.set(senderId, openSeat);
+        this.broadcastRelayRoomState(room);
+        return;
+      }
+
+      if (msg.type === 'LEAVE_ROOM') {
+        const seatId = room.clientsById.get(senderId);
+        if (senderId === this.clientId) {
+          room.seats.forEach((seat, idx) => {
+            if (idx > 0 && seat && seat.connected && this.mqtt) {
+              this.mqtt.publish(`${TOPIC_ROOT}/${room.code}/to/${seat.clientId}`, {
+                type: 'ACTION_ERROR',
+                reason: `Host telah menutup Room ${room.code}.`
+              });
+              this.mqtt.publish(`${TOPIC_ROOT}/${room.code}/to/${seat.clientId}`, { type: 'LEFT_ROOM' });
+            }
+          });
+          this.cleanupRelayRoom();
+          this.handleServerMessage({ type: 'LEFT_ROOM' });
+          return;
+        }
+        if (typeof seatId === 'number') {
+          room.clientsById.delete(senderId);
+          if (!room.started) {
+            room.seats[seatId] = null;
+          } else if (room.seats[seatId]) {
+            room.seats[seatId].connected = false;
+            room.engine.setPlayerDisconnected(seatId, true);
+          }
+          if (this.mqtt) {
+            this.mqtt.publish(`${TOPIC_ROOT}/${room.code}/to/${senderId}`, { type: 'LEFT_ROOM' });
+          }
+          this.broadcastRelayRoomState(room);
+        }
+        return;
+      }
+
+      const seatId = room.clientsById.get(senderId);
+      if (typeof seatId !== 'number' || !room.seats[seatId]) return;
+
+      if (msg.type === 'UPDATE_PROFILE') {
+        const seat = room.seats[seatId];
+        const name = sanitizeName(msg.name, seat.name);
+        const avatar = msg.avatar === null ? null : (sanitizeAvatar(msg.avatar) ?? seat.avatar);
+        seat.name = name;
+        seat.initials = name.slice(0, 2).toUpperCase();
+        seat.avatar = avatar;
+        if (room.started && room.engine.state.players[seatId]) {
+          const p = room.engine.state.players[seatId];
+          p.name = seat.name;
+          p.initials = seat.initials;
+          p.avatar = seat.avatar;
+          room.engine.emit('update');
+        } else {
+          this.broadcastRelayRoomState(room);
+        }
+        return;
+      }
+
+      if (msg.type === 'UPDATE_SETTINGS') {
+        if (seatId !== 0 || room.started) return;
+        if (msg.timerMode === 'OFFICIAL' || msg.timerMode === 'PRACTICE') {
+          room.settings.timerMode = msg.timerMode;
+        }
+        if (msg.aiSpeed === 'FAST' || msg.aiSpeed === 'NORMAL') {
+          room.settings.aiSpeed = msg.aiSpeed;
+        }
+        this.broadcastRelayRoomState(room);
+        return;
+      }
+
+      if (msg.type === 'SHUFFLE_BOARDS') {
+        if (seatId !== 0 || room.started) {
+          this.deliverRelayToSeat(room, seatId, {
+            type: 'ACTION_ERROR',
+            reason: 'Hanya Host yang dapat mengacak papan sebelum pertandingan.'
+          });
+          return;
+        }
+        room.engine.shuffleBoardLayout();
+        return;
+      }
+
+      if (msg.type === 'START_MATCH') {
+        if (seatId !== 0 || room.started) return;
+        room.started = true;
+        const seatsPayload = room.seats.map((s) =>
+          s
+            ? { isHuman: true, name: s.name, avatar: s.avatar, isHost: s.isHost, isDisconnected: false }
+            : null
+        );
+        room.engine.startMatch({
+          roomCode: room.code,
+          timerMode: room.settings.timerMode,
+          aiSpeed: room.settings.aiSpeed,
+          preserveBoardLayout: true,
+          seats: seatsPayload
+        });
+        return;
+      }
+
+      if (msg.type === 'REMATCH') {
+        if (seatId !== 0) return;
+        room.started = false;
+        room.engine.resetToLobby();
+        room.seats.forEach((s, idx) => {
+          if (s && !s.connected) {
+            room.clientsById.delete(s.clientId);
+            room.seats[idx] = null;
+          }
+        });
+        this.broadcastRelayRoomState(room, { rematch: true });
+        return;
+      }
+
+      if (!room.started) return;
+
+      let res = { ok: false, reason: 'Aksi tidak dikenal.' };
+      if (msg.type === 'SUBMIT_BID') {
+        res = room.engine.submitBid(seatId, Number(msg.amount));
+      } else if (msg.type === 'SAVE_CARD') {
+        res = room.engine.saveSelectedCard(seatId, Number(msg.cardIdx));
+      } else if (msg.type === 'ACTIVATE_CARD') {
+        res = room.engine.activateSelectedCard(seatId, Number(msg.cardIdx), msg.effectParams || {});
+      } else if (msg.type === 'SELL_SHARES') {
+        res = room.engine.executeSell(seatId, msg.sectorId, Number(msg.quantity));
+      } else if (msg.type === 'SKIP_SELL') {
+        res = room.engine.skipSell(seatId);
+      } else if (msg.type === 'TAKE_DEBT') {
+        res = room.engine.takeDebtCard(seatId);
+      } else if (msg.type === 'PROCEED_ECONOMY') {
+        if (seatId !== 0) {
+          res = { ok: false, reason: 'Hanya Host Room yang dapat mempercepat lanjut ke ronde berikutnya.' };
+        } else {
+          room.engine.proceedAfterEconomy();
+          res = { ok: true };
+        }
+      }
+
+      if (res && !res.ok && res.reason) {
+        this.deliverRelayToSeat(room, seatId, { type: 'ACTION_ERROR', reason: res.reason });
+      }
+    }
+
+    joinRelayRoom(msg) {
+      const code = normalizeRoomCode(msg.roomCode);
+      if (!code || code.length < 4) {
+        this.handleServerMessage({ type: 'ACTION_ERROR', reason: 'Masukkan kode Room yang valid (contoh: IPB-A12).' });
+        return false;
+      }
+
+      this.cleanupRelayRoom();
+      const listenTopic = `${TOPIC_ROOT}/${code}/to/${this.clientId}`;
+      const hostTopic = `${TOPIC_ROOT}/${code}/to-host`;
+      this.guestListenTopic = listenTopic;
+
+      this.mqtt.subscribe(listenTopic, (rawText) => {
+        let incoming;
+        try { incoming = JSON.parse(rawText); } catch (e) { return; }
+        this.handleServerMessage(incoming);
+      });
+
+      const joinPayload = {
+        type: 'JOIN_ROOM',
+        from: this.clientId,
+        roomCode: code,
+        name: msg.name || 'Pemain',
+        avatar: msg.avatar || null
+      };
+
+      // Small delay ensures SUBACK registers before Host publishes ROOM_STATE
+      setTimeout(() => {
+        if (this.mqtt && this.mqtt.connected) {
+          this.mqtt.publish(hostTopic, joinPayload);
+        }
+      }, 250);
+
+      clearTimeout(this.guestRetryTimer);
+      this.guestRetryTimer = setTimeout(() => {
+        if (!this.room && this.mqtt && this.mqtt.connected) {
+          this.mqtt.publish(hostTopic, joinPayload);
+        }
+      }, 1800);
+
+      clearTimeout(this.guestJoinTimer);
+      this.guestJoinTimer = setTimeout(() => {
+        if (!this.room) {
+          this.cleanupRelayRoom();
+          this.handleServerMessage({
+            type: 'ACTION_ERROR',
+            reason: `Room ${code} tidak ditemukan atau Host belum membuka Room.`
+          });
+        }
+      }, 7000);
+
       return true;
+    }
+
+    dispatchRelayMessage(data) {
+      if (data.type === 'CREATE_ROOM') {
+        this.createRelayRoom(data);
+        return true;
+      }
+      if (data.type === 'JOIN_ROOM') {
+        return this.joinRelayRoom(data);
+      }
+      if (this.relayRoom) {
+        this.processHostRelayIncoming(this.relayRoom, { ...data, from: this.clientId });
+        return true;
+      }
+      if (this.room && this.mqtt && this.mqtt.connected) {
+        const hostTopic = `${TOPIC_ROOT}/${this.room.code}/to-host`;
+        this.mqtt.publish(hostTopic, { ...data, from: this.clientId });
+        if (data.type === 'LEAVE_ROOM') {
+          this.cleanupRelayRoom();
+          this.resetOnlineState();
+        }
+        return true;
+      }
+      return false;
+    }
+
+    notifyUnload() {
+      if (this.transport === 'RELAY' && this.mqtt && this.mqtt.connected) {
+        if (this.relayRoom) {
+          this.processHostRelayIncoming(this.relayRoom, { type: 'LEAVE_ROOM', from: this.clientId });
+        } else if (this.room) {
+          this.mqtt.publish(`${TOPIC_ROOT}/${this.room.code}/to-host`, {
+            type: 'LEAVE_ROOM',
+            from: this.clientId
+          });
+        }
+      }
     }
 
     resetOnlineState() {
@@ -198,6 +1160,7 @@
       if (this.isOnline()) {
         this.send({ type: 'LEAVE_ROOM' });
       }
+      this.cleanupRelayRoom();
       this.resetOnlineState();
     }
 
@@ -209,7 +1172,27 @@
     sendGameAction(type, data = {}) {
       return this.send({ type, ...data });
     }
+
+    destroy() {
+      clearTimeout(this.reconnectTimer);
+      this.cleanupRelayRoom();
+      if (this.mqtt) {
+        this.mqtt.close();
+        this.mqtt = null;
+      }
+      if (this.ws) {
+        try { this.ws.close(); } catch (e) {}
+        this.ws = null;
+      }
+      this.connected = false;
+    }
   }
 
-  Stocklab.net = new NetworkClient();
-})(window);
+  Stocklab.NetworkClient = NetworkClient;
+  if (typeof global.window !== 'undefined') {
+    Stocklab.net = new NetworkClient();
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { NetworkClient, MiniMqttClient };
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
