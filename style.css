@@ -2661,18 +2661,30 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
 
 /* ==================== SMARTPHONE RESPONSIVE (<= 767px) ==================== */
 @media (max-width: 767px) {
+  html,
+  body {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
   .app-body {
     height: auto;
     min-height: 100dvh;
-    overflow-x: hidden;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   /* Compact Single/Two-Row Mobile Header */
   .top-header {
     height: auto;
+    width: 100%;
+    max-width: 100%;
     padding: 8px 10px;
     gap: 6px;
     flex-wrap: wrap;
+    overflow: hidden;
   }
 
   .header-left {
@@ -2763,16 +2775,20 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px;
+    padding: 8px 8px 156px;
     width: 100%;
-    max-width: 100vw;
-    overflow-x: hidden;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
   }
 
   /* 1. Player Sidebar -> Compact Horizontal Swipeable Strip */
   .player-sidebar {
     order: 1;
-    overflow: visible;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .player-sidebar .panel-title-bar {
@@ -2784,6 +2800,9 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     display: flex;
     flex-direction: row;
     flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     overflow-x: auto;
     gap: 8px;
     padding: 7px 8px;
@@ -2834,17 +2853,26 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     order: 2;
     gap: 8px;
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   /* Market Boards -> Horizontal Swipeable Strip (~115px height) */
   .market-boards-strip {
     padding: 6px 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .boards-grid {
     display: flex;
     flex-direction: row;
     flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     overflow-x: auto;
     gap: 8px;
     scroll-snap-type: x mandatory;
@@ -2883,7 +2911,16 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     padding: 10px;
     border-radius: 12px;
     gap: 8px;
-    overflow: visible;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .phase-stage {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .stage-banner {
@@ -2891,6 +2928,9 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     align-items: flex-start;
     gap: 6px;
     padding: 8px 10px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .stage-banner-left {
@@ -2925,13 +2965,27 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
 
   /* Bidding Mobile Console */
   .bidding-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .bidding-console-card,
+  .bidding-preview-pane {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .bidding-console-card {
     padding: 10px;
     gap: 9px;
+  }
+
+  .bidding-console-head {
+    flex-wrap: wrap;
   }
 
   .stepper-btn {
@@ -3039,6 +3093,17 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
   .right-inspector {
     order: 3;
     gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .inspector-pane,
+  .activity-pane,
+  .sell-desk-container {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .inspector-body {
@@ -3055,19 +3120,32 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
     max-height: 220px;
   }
 
-  /* Sticky Bottom Hand & Contextual Action Bar */
+  /* Fixed Mobile Bottom Hand & Contextual Action Bar */
   .bottom-bar {
-    position: sticky;
+    position: fixed;
+    left: 0;
+    right: 0;
     bottom: 0;
+    width: 100%;
+    max-width: 100vw;
     z-index: 45;
     padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
     gap: 7px;
     min-height: 0;
     box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.72);
+    overflow: hidden;
   }
 
   .hand-strip {
     gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .hand-cards-row {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .hand-strip-meta {
@@ -3180,9 +3258,27 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
   .modal-card,
   .modal-card.lobby-modal-card,
   .modal-card.modal-wide {
-    max-width: 100%;
+    width: 100%;
+    max-width: calc(100vw - 16px);
     max-height: 94dvh;
     border-radius: 14px;
+    min-width: 0;
+  }
+
+  .lobby-scroll-body,
+  #soloSetupPane,
+  #onlineSetupPane,
+  #onlineEntryView,
+  #onlineRoomView,
+  .lobby-board-section,
+  .online-entry-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .lobby-board-section {
+    overflow: hidden;
   }
 
   .lobby-hero {
@@ -3278,6 +3374,9 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
   }
 
   .lobby-preview-strip {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     padding: 6px 14px 10px;
     justify-content: flex-start;
     overflow-x: auto;
@@ -3286,12 +3385,12 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
   }
 
   .lobby-preview-strip img {
-    height: 46px;
+    height: 40px;
     flex-shrink: 0;
   }
 
   .lobby-preview-strip img.portrait-board {
-    height: 54px;
+    height: 48px;
   }
 
   .lobby-footer {
